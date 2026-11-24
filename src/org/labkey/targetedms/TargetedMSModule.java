@@ -234,7 +234,7 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
     @Override
     public Double getSchemaVersion()
     {
-        return 26.009;
+        return 26.010;
     }
 
     @Override
@@ -714,6 +714,7 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
     public @NotNull Set<Class<?>> getIntegrationTests()
     {
         return Set.of(
+            AuditLogAnchorTest.class,
             MsDataSourceUtil.TestCase.class,
             SkylineAuditLogManager.TestCase.class,
             TargetedMSContainerScopingTest.class

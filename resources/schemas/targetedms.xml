@@ -1604,6 +1604,42 @@
             <column columnName="ModifiedBy"/>
         </columns>
     </table>
+    <table tableName="AuditLogAnchor" tableDbType="TABLE">
+        <description>Add-only record of the Skyline audit log state the server has witnessed for a bound document (21 CFR Part 11)</description>
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="Container"/>
+            <column columnName="DocumentGUID"/>
+            <column columnName="ParentEntryHash"/>
+            <column columnName="HeadEntryHash"/>
+            <column columnName="RootHash"/>
+            <column columnName="DocumentHash"/>
+            <column columnName="SkydHash"/>
+            <column columnName="FormatVersion"/>
+            <column columnName="SkylineVersion"/>
+            <column columnName="ClientUserName"/>
+            <column columnName="ClientTime"/>
+            <column columnName="ClientTimeZoneOffset"/>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+        </columns>
+    </table>
+    <table tableName="AuditLogAnchorEntry" tableDbType="TABLE">
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="AnchorId">
+                <fk>
+                    <fkColumnName>RowId</fkColumnName>
+                    <fkTable>AuditLogAnchor</fkTable>
+                    <fkDbSchema>targetedms</fkDbSchema>
+                </fk>
+            </column>
+            <column columnName="OrderNumber"/>
+            <column columnName="DocumentGUID"/>
+            <column columnName="EntryHash"/>
+            <column columnName="ParentEntryHash"/>
+        </columns>
+    </table>
     <!-- View version of the AuditLogEntry table that uses a CTE to get the VersionId/RunId for every row -->
     <table tableName="AuditLog" tableDbType="VIEW">
         <columns>

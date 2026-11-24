@@ -640,6 +640,16 @@ public class TargetedMSManager
         return getSchema().getTable(TargetedMSSchema.TABLE_SKYLINE_AUDITLOG_MESSAGE);
     }
 
+    public static TableInfo getTableInfoSkylineAuditLogAnchor()
+    {
+        return getSchema().getTable(TargetedMSSchema.TABLE_SKYLINE_AUDITLOG_ANCHOR);
+    }
+
+    public static TableInfo getTableInfoSkylineAuditLogAnchorEntry()
+    {
+        return getSchema().getTable(TargetedMSSchema.TABLE_SKYLINE_AUDITLOG_ANCHOR_ENTRY);
+    }
+
     public static TableInfo getTableInfoListDefinition()
     {
         return getSchema().getTable(TargetedMSSchema.TABLE_LIST_DEFINITION);
