@@ -4240,6 +4240,7 @@ public class TargetedMSController extends SpringActionController
             ApiSimpleResponse response = new ApiSimpleResponse("success", true);
             response.putAll(toJson(receipt.anchor()));
             response.put("alreadyAnchored", receipt.alreadyAnchored());
+            response.put("signatures", signaturesJson(getContainer(), receipt.anchor().documentGUID()));
             return response;
         }
     }
@@ -4261,8 +4262,7 @@ public class TargetedMSController extends SpringActionController
             AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getLatestAnchor(getContainer(), documentGUID);
             ApiSimpleResponse response = new ApiSimpleResponse("success", true);
             response.put("anchor", anchor != null ? toJson(anchor) : null);
-            response.put("signatures", AuditLogAnchorManager.getSignatures(getContainer(), documentGUID).stream()
-                    .map(TargetedMSController::toJson).toList());
+            response.put("signatures", signaturesJson(getContainer(), documentGUID));
             return response;
         }
     }
@@ -4531,6 +4531,11 @@ public class TargetedMSController extends SpringActionController
                 throw new BadRequestException("documentGUID is not a valid GUID");
             }
         }
+    }
+
+    private static List<Map<String, Object>> signaturesJson(Container container, GUID documentGUID)
+    {
+        return AuditLogAnchorManager.getSignatures(container, documentGUID).stream().map(TargetedMSController::toJson).toList();
     }
 
     private static Map<String, Object> toJson(AuditLogAnchorManager.Signature signature)
