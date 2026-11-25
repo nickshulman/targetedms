@@ -37,6 +37,8 @@ import org.labkey.api.view.BadRequestException;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorReceipt;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorRequest;
 import org.labkey.targetedms.AuditLogAnchorManager.Entry;
+import org.labkey.targetedms.AuditLogAnchorManager.Signature;
+import org.labkey.targetedms.AuditLogAnchorManager.SignatureMeaning;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogSecurityManager.INTEGRITY_LEVEL;
 import org.springframework.dao.DataAccessException;
 
@@ -247,6 +249,48 @@ public class AuditLogAnchorTest extends Assert
         assertNull(AuditLogAnchorManager.getLatestAnchor(_otherContainer, DOC_GUID));
     }
 
+    @Test
+    public void signatureRecordsMeaningAndPrintedName()
+    {
+        int anchorId = anchor(null, "A").anchor().anchorId();
+        Signature signature = AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved);
+        assertEquals(SignatureMeaning.Approved, signature.meaning());
+        assertEquals(_user.getUserId(), signature.signedBy());
+        assertFalse(signature.signerDisplayName().isBlank());
+
+        List<Signature> signatures = AuditLogAnchorManager.getSignatures(_container, DOC_GUID);
+        assertEquals(1, signatures.size());
+        assertEquals(anchorId, signatures.getFirst().anchorId());
+    }
+
+    @Test
+    public void signerCanGiveEachMeaningOnce()
+    {
+        int anchorId = anchor(null, "A").anchor().anchorId();
+        AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Reviewed);
+        AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved);
+        assertRefused(() -> AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved));
+        assertEquals(2, AuditLogAnchorManager.getSignatures(_container, DOC_GUID).size());
+    }
+
+    @Test
+    public void signingStateInAnotherFolderIsRefused()
+    {
+        int anchorId = anchor(null, "A").anchor().anchorId();
+        assertRefused(() -> AuditLogAnchorManager.sign(_otherContainer, _user, anchorId, SignatureMeaning.Approved));
+    }
+
+    @Test
+    public void signatureRowsCannotBeChanged()
+    {
+        int anchorId = anchor(null, "A").anchor().anchorId();
+        int signatureId = AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved).signatureId();
+        assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature())
+                .append(" SET Meaning = ? WHERE RowId = ?").addAll(SignatureMeaning.Authored.name(), signatureId));
+        assertRefusedByDatabase(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature())
+                .append(" WHERE RowId = ?").add(signatureId));
+    }
+
     private static void setIntegrityLevel(Container container, INTEGRITY_LEVEL level)
     {
         ModuleLoader.getInstance().getModule(TargetedMSModule.class).SKYLINE_AUDIT_LEVEL_PROPERTY
@@ -303,6 +347,9 @@ public class AuditLogAnchorTest extends Assert
         {
             SqlExecutor executor = new SqlExecutor(scope);
             executor.execute("SET LOCAL targetedms.allow_anchor_purge = 'true'");
+            executor.execute(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature())
+                    .append(" WHERE AnchorId IN (SELECT RowId FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor())
+                    .append(" WHERE DocumentGUID = ?)").add(DOC_GUID.toString()));
             executor.execute(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
                     .append(" WHERE DocumentGUID = ?").add(DOC_GUID.toString()));
             executor.execute(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor())

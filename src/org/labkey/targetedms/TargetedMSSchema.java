@@ -253,6 +253,7 @@ public class TargetedMSSchema extends UserSchema
     public static final String TABLE_SKYLINE_AUDITLOG_MESSAGE = "AuditLogMessage";
     public static final String TABLE_SKYLINE_AUDITLOG_ANCHOR = "AuditLogAnchor";
     public static final String TABLE_SKYLINE_AUDITLOG_ANCHOR_ENTRY = "AuditLogAnchorEntry";
+    public static final String TABLE_SKYLINE_AUDITLOG_ANCHOR_SIGNATURE = "AuditLogAnchorSignature";
 
     public static final String TABLE_SKYLINE_AUDITLOG_PREFIX = "AuditLog_Run";
     public static final String QUERY_PTM_PERCENTS_PREFIX = "PTMPercents_";

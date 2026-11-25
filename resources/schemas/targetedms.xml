@@ -1640,6 +1640,23 @@
             <column columnName="ParentEntryHash"/>
         </columns>
     </table>
+    <table tableName="AuditLogAnchorSignature" tableDbType="TABLE">
+        <description>Add-only 21 CFR Part 11 electronic signatures on recorded Skyline document states</description>
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="AnchorId">
+                <fk>
+                    <fkColumnName>RowId</fkColumnName>
+                    <fkTable>AuditLogAnchor</fkTable>
+                    <fkDbSchema>targetedms</fkDbSchema>
+                </fk>
+            </column>
+            <column columnName="Meaning"/>
+            <column columnName="SignerDisplayName"/>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+        </columns>
+    </table>
     <!-- View version of the AuditLogEntry table that uses a CTE to get the VersionId/RunId for every row -->
     <table tableName="AuditLog" tableDbType="VIEW">
         <columns>

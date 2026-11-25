@@ -33,6 +33,7 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.view.BadRequestException;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogSecurityManager;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -104,12 +105,102 @@ public class AuditLogAnchorManager
     /** @return the document's most recent anchor in this folder, or null when it has none here. */
     public static @Nullable Anchor getLatestAnchor(@NotNull Container container, @NotNull GUID documentGUID)
     {
-        SimpleFilter filter = SimpleFilter.createContainerFilter(container);
-        filter.addCondition(FieldKey.fromParts("DocumentGUID"), documentGUID.toString());
-        TableSelector selector = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), filter, new Sort("-RowId"));
+        TableSelector selector = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(),
+                documentFilter(container, documentGUID), new Sort("-RowId"));
         selector.setMaxRows(1);
         Map<String, Object> row = selector.getMap();
         return row != null ? toAnchor(row) : null;
+    }
+
+    /** @return the document's anchors in this folder, newest first. */
+    public static @NotNull List<Anchor> getAnchors(@NotNull Container container, @NotNull GUID documentGUID)
+    {
+        List<Anchor> anchors = new ArrayList<>();
+        new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), documentFilter(container, documentGUID), new Sort("-RowId"))
+                .forEachMap(row -> anchors.add(toAnchor(row)));
+        return anchors;
+    }
+
+    /** @return the anchor, or null when it does not exist or is not in this folder. */
+    public static @Nullable Anchor getAnchor(@NotNull Container container, int anchorId)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(container);
+        filter.addCondition(FieldKey.fromParts("RowId"), anchorId);
+        Map<String, Object> row = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), filter, null).getMap();
+        return row != null ? toAnchor(row) : null;
+    }
+
+    private static SimpleFilter documentFilter(Container container, GUID documentGUID)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(container);
+        filter.addCondition(FieldKey.fromParts("DocumentGUID"), documentGUID.toString());
+        return filter;
+    }
+
+    /** The meaning of an electronic signature (Part 11 section 11.50). */
+    public enum SignatureMeaning
+    {
+        Authored, Reviewed, Approved
+    }
+
+    /** An electronic signature on a recorded document state, with the signer's printed name at the time of signing. */
+    public record Signature(int signatureId, int anchorId, @NotNull SignatureMeaning meaning,
+                            @NotNull String signerDisplayName, int signedBy, @NotNull Date signed) {}
+
+    /**
+     * Records an electronic signature. {@code signer} must be a user the caller has just re-authenticated for this
+     * signature; this method does not authenticate.
+     */
+    public static @NotNull Signature sign(@NotNull Container container, @NotNull User signer, int anchorId, @NotNull SignatureMeaning meaning)
+    {
+        if (!isPart11Folder(container))
+            throw new BadRequestException("This folder is not set up for 21 CFR Part 11 audit logs");
+        if (getAnchor(container, anchorId) == null)
+            throw new BadRequestException("No recorded document state " + anchorId + " in this folder");
+        if (hasSigned(anchorId, signer, meaning))
+            throw new BadRequestException("You have already signed this document state as " + meaning);
+
+        Map<String, Object> row = new HashMap<>();
+        row.put("AnchorId", anchorId);
+        row.put("Meaning", meaning.name());
+        row.put("SignerDisplayName", getPrintedName(signer));
+        row = Table.insert(signer, TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature(), row);
+        return toSignature(row);
+    }
+
+    /** @return every signature on the document's anchors in this folder, oldest first. */
+    public static @NotNull List<Signature> getSignatures(@NotNull Container container, @NotNull GUID documentGUID)
+    {
+        SQLFragment sql = new SQLFragment("SELECT s.* FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature(), "s")
+                .append(" JOIN ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), "a")
+                .append(" ON s.AnchorId = a.RowId WHERE a.Container = ? AND a.DocumentGUID = ? ORDER BY s.RowId")
+                .addAll(container.getId(), documentGUID.toString());
+        List<Signature> signatures = new ArrayList<>();
+        new SqlSelector(TargetedMSManager.getSchema(), sql).forEachMap(row -> signatures.add(toSignature(row)));
+        return signatures;
+    }
+
+    private static boolean hasSigned(int anchorId, User signer, SignatureMeaning meaning)
+    {
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("AnchorId"), anchorId);
+        filter.addCondition(FieldKey.fromParts("CreatedBy"), signer.getUserId());
+        filter.addCondition(FieldKey.fromParts("Meaning"), meaning.name());
+        return new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature(), filter, null).exists();
+    }
+
+    /** Full name when the user has one, otherwise the display name, captured so a later rename does not change the record. */
+    private static String getPrintedName(User user)
+    {
+        String fullName = StringUtils.trimToNull(user.getFullName());
+        return fullName != null ? fullName : user.getFriendlyName();
+    }
+
+    private static Signature toSignature(Map<String, Object> row)
+    {
+        return new Signature(((Number) row.get("RowId")).intValue(), ((Number) row.get("AnchorId")).intValue(),
+                SignatureMeaning.valueOf((String) row.get("Meaning")), (String) row.get("SignerDisplayName"),
+                ((Number) row.get("CreatedBy")).intValue(), (Date) row.get("Created"));
     }
 
     public static boolean isPart11Folder(@NotNull Container container)
