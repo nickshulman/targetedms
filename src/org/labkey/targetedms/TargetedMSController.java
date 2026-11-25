@@ -45,6 +45,7 @@ import org.jfree.chart.title.TextTitle;
 import org.jfree.data.category.DefaultCategoryDataset;
 import org.jfree.data.xy.XYDataset;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assert;
 import org.junit.Test;
@@ -140,6 +141,7 @@ import org.labkey.api.security.RequiresLogin;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserManager;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ApplicationAdminPermission;
 import org.labkey.api.security.permissions.InsertPermission;
@@ -158,6 +160,7 @@ import org.labkey.api.util.DOM;
 import org.labkey.api.util.DOM.Renderable;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JsonUtil;
@@ -169,6 +172,7 @@ import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.BadRequestException;
 import org.labkey.api.view.GridView;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -299,6 +303,8 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -4216,6 +4222,74 @@ public class TargetedMSController extends SpringActionController
         public ActionURL getSuccessURL(SkylinePipelinePathForm form)
         {
             return urlProvider(PipelineUrls.class).urlBegin(getContainer());
+        }
+    }
+
+    /**
+     * Records the hashes of the audit log entries a Skyline save added to a document bound to this folder
+     * (21 CFR Part 11). Repeating an anchor already recorded returns the original receipt, so clients can retry.
+     */
+    @RequiresPermission(InsertPermission.class)
+    public static class AnchorAuditLogAction extends MutatingApiAction<AnchorAuditLogForm>
+    {
+        @Override
+        public Object execute(AnchorAuditLogForm form, BindException errors)
+        {
+            AuditLogAnchorManager.AnchorReceipt receipt = AuditLogAnchorManager.anchor(getContainer(), getUser(), form.getRequest());
+            User createdBy = UserManager.getUser(receipt.createdBy());
+
+            ApiSimpleResponse response = new ApiSimpleResponse("success", true);
+            response.put("anchorId", receipt.anchorId());
+            response.put("documentGUID", receipt.documentGUID().toString());
+            response.put("headEntryHash", receipt.headEntryHash());
+            response.put("serverUser", createdBy != null ? createdBy.getEmail() : null);
+            response.put("serverUserDisplayName", createdBy != null ? createdBy.getFriendlyName() : null);
+            // UTC instant, so the receipt's time does not depend on the server's time zone
+            response.put("serverTime", receipt.created().toInstant().toString());
+            response.put("alreadyAnchored", receipt.alreadyAnchored());
+            return response;
+        }
+    }
+
+    public static class AnchorAuditLogForm implements ApiJsonForm
+    {
+        private AuditLogAnchorManager.AnchorRequest _request;
+
+        @Override
+        public void bindJson(JSONObject json)
+        {
+            try
+            {
+                List<AuditLogAnchorManager.Entry> entries = new ArrayList<>();
+                JSONArray jsonEntries = json.getJSONArray("entries");
+                for (int i = 0; i < jsonEntries.length(); i++)
+                {
+                    JSONObject entry = jsonEntries.getJSONObject(i);
+                    entries.add(new AuditLogAnchorManager.Entry(entry.getString("entryHash"), entry.optString("parentEntryHash", null)));
+                }
+                _request = new AuditLogAnchorManager.AnchorRequest(
+                        new GUID(json.getString("documentGUID")),
+                        json.optString("parentEntryHash", null),
+                        entries,
+                        json.getString("rootHash"),
+                        json.getString("documentHash"),
+                        json.optString("skydHash", null),
+                        json.getString("formatVersion"),
+                        json.getString("skylineVersion"),
+                        json.getString("clientUserName"),
+                        // UTC instant, e.g. 2026-11-24T23:41:27Z; the client's zone comes separately
+                        Date.from(Instant.parse(json.getString("clientTime"))),
+                        json.getInt("clientTimeZoneOffset"));
+            }
+            catch (JSONException | IllegalArgumentException | DateTimeParseException e)
+            {
+                throw new BadRequestException("Invalid audit log anchor: " + e.getMessage());
+            }
+        }
+
+        public AuditLogAnchorManager.AnchorRequest getRequest()
+        {
+            return _request;
         }
     }
 

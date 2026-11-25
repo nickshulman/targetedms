@@ -15,6 +15,7 @@
  */
 package org.labkey.targetedms;
 
+import org.jetbrains.annotations.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -25,31 +26,40 @@ import org.labkey.api.data.DbScope;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.SqlExecutor;
-import org.labkey.api.data.Table;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
+import org.labkey.api.security.User;
 import org.labkey.api.util.GUID;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
+import org.labkey.api.view.BadRequestException;
+import org.labkey.targetedms.AuditLogAnchorManager.AnchorReceipt;
+import org.labkey.targetedms.AuditLogAnchorManager.AnchorRequest;
+import org.labkey.targetedms.AuditLogAnchorManager.Entry;
 import org.springframework.dao.DataAccessException;
 
+import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 
 /**
- * The audit log anchor tables are the Part 11 record that a document's audit log reached a given state, so the
- * database must refuse to change or remove their rows except through an explicit purge.
+ * The audit log anchor tables are the Part 11 record that a document's audit log reached a given state. The database
+ * must refuse to change or remove their rows except through an explicit purge, and {@link AuditLogAnchorManager}
+ * must only record anchors that attach to the chain the server already holds.
  */
 public class AuditLogAnchorTest extends Assert
 {
     private static final GUID DOC_GUID = new GUID("3b6f0d2e-8a41-4c7e-b5d9-1f2a3c4e5d6f");
     private Container _container;
+    private Container _otherContainer;
+    private User _user;
 
     @Before
     public void setUp()
     {
-        _container = ContainerManager.ensureContainer(JunitUtil.getTestContainer(), "TargetedMSAuditLogAnchor", TestContext.get().getUser());
+        _user = TestContext.get().getUser();
+        _container = ContainerManager.ensureContainer(JunitUtil.getTestContainer(), "TargetedMSAuditLogAnchor", _user);
+        _otherContainer = ContainerManager.ensureContainer(JunitUtil.getTestContainer(), "TargetedMSAuditLogAnchor2", _user);
         purge();
     }
 
@@ -62,54 +72,132 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void anchorRowsCannotBeUpdated()
     {
-        int anchorId = insertAnchor();
-        assertRefused(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor())
+        int anchorId = anchor(null, "A").anchorId();
+        assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor())
                 .append(" SET HeadEntryHash = ? WHERE RowId = ?").addAll("forged", anchorId));
-        assertRefused(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
+        assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
                 .append(" SET EntryHash = ? WHERE AnchorId = ?").addAll("forged", anchorId));
     }
 
     @Test
     public void anchorRowsCannotBeDeleted()
     {
-        int anchorId = insertAnchor();
-        assertRefused(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
+        int anchorId = anchor(null, "A").anchorId();
+        assertRefusedByDatabase(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
                 .append(" WHERE AnchorId = ?").add(anchorId));
-        assertRefused(new SQLFragment("TRUNCATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry()));
+        assertRefusedByDatabase(new SQLFragment("TRUNCATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry()));
         assertEquals(1, countEntries());
     }
 
     @Test
     public void explicitPurgeDeletesAnchorRows()
     {
-        insertAnchor();
+        anchor(null, "A");
         purge();
         assertEquals(0, countEntries());
     }
 
-    private int insertAnchor()
+    @Test
+    public void firstAnchorRecordsChain()
     {
-        Map<String, Object> anchor = new HashMap<>();
-        anchor.put("Container", _container.getId());
-        anchor.put("DocumentGUID", DOC_GUID.toString());
-        anchor.put("HeadEntryHash", "head");
-        anchor.put("RootHash", "root");
-        anchor.put("DocumentHash", "doc");
-        anchor.put("FormatVersion", "26.1");
-        anchor.put("SkylineVersion", "26.1.0");
-        anchor.put("ClientUserName", "DOMAIN\\user");
-        anchor.put("ClientTime", new Date());
-        anchor.put("ClientTimeZoneOffset", 0);
-        anchor = Table.insert(TestContext.get().getUser(), TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), anchor);
-        int anchorId = ((Number) anchor.get("RowId")).intValue();
+        AnchorReceipt receipt = anchor(null, "A", "B");
+        assertFalse(receipt.alreadyAnchored());
+        assertEquals("B", receipt.headEntryHash());
+        assertEquals(_user.getUserId(), receipt.createdBy());
+        assertEquals(2, countEntries());
+    }
 
-        Map<String, Object> entry = new HashMap<>();
-        entry.put("AnchorId", anchorId);
-        entry.put("OrderNumber", 0);
-        entry.put("DocumentGUID", DOC_GUID.toString());
-        entry.put("EntryHash", "head");
-        Table.insert(null, TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry(), entry);
-        return anchorId;
+    @Test
+    public void repeatedAnchorReturnsOriginalReceipt()
+    {
+        AnchorReceipt first = anchor(null, "A", "B");
+        AnchorReceipt retry = anchor(null, "A", "B");
+        assertTrue(retry.alreadyAnchored());
+        assertEquals(first.anchorId(), retry.anchorId());
+        assertEquals(first.created(), retry.created());
+        assertEquals(2, countEntries());
+    }
+
+    @Test
+    public void anchorExtendsRecordedChain()
+    {
+        anchor(null, "A", "B");
+        AnchorReceipt receipt = anchor("B", "C");
+        assertFalse(receipt.alreadyAnchored());
+        assertEquals(3, countEntries());
+    }
+
+    @Test
+    public void anchorBranchesFromEarlierRecordedEntry()
+    {
+        // Undo followed by a different change branches the log from an earlier entry
+        anchor(null, "A", "B");
+        anchor("A", "D");
+        assertEquals(3, countEntries());
+    }
+
+    @Test
+    public void firstAnchorMustStartAtBeginningOfLog()
+    {
+        assertRefused(() -> anchor("X", "A"));
+    }
+
+    @Test
+    public void anchorFromUnrecordedParentIsRefused()
+    {
+        anchor(null, "A");
+        assertRefused(() -> anchor("X", "B"));
+    }
+
+    @Test
+    public void restartingRecordedLogIsRefused()
+    {
+        anchor(null, "A");
+        assertRefused(() -> anchor(null, "Z"));
+    }
+
+    @Test
+    public void unlinkedEntriesAreRefused()
+    {
+        assertRefused(() -> AuditLogAnchorManager.anchor(_container, _user,
+                request(null, List.of(new Entry("A", null), new Entry("B", "X")))));
+    }
+
+    @Test
+    public void partlyRecordedAnchorIsRefused()
+    {
+        anchor(null, "A", "B");
+        assertRefused(() -> anchor("A", "B", "C"));
+    }
+
+    @Test
+    public void documentInAnotherFolderIsRefused()
+    {
+        anchor(null, "A");
+        assertRefused(() -> AuditLogAnchorManager.anchor(_otherContainer, _user, request("A", chain("A", "B"))));
+    }
+
+    private AnchorReceipt anchor(@Nullable String parentEntryHash, String... entryHashes)
+    {
+        return AuditLogAnchorManager.anchor(_container, _user, request(parentEntryHash, chain(parentEntryHash, entryHashes)));
+    }
+
+    private static List<Entry> chain(@Nullable String parentEntryHash, String... entryHashes)
+    {
+        List<Entry> entries = new ArrayList<>();
+        String parent = parentEntryHash;
+        for (String hash : entryHashes)
+        {
+            entries.add(new Entry(hash, parent));
+            parent = hash;
+        }
+        return entries;
+    }
+
+    private static AnchorRequest request(@Nullable String parentEntryHash, List<Entry> entries)
+    {
+        return new AnchorRequest(DOC_GUID, parentEntryHash, entries, "root", "doc", null,
+                "26.1", "26.1.0", "DOMAIN\\user", new Date(), 0);
     }
 
     private long countEntries()
@@ -118,17 +206,16 @@ public class AuditLogAnchorTest extends Assert
                 new SimpleFilter(FieldKey.fromParts("DocumentGUID"), DOC_GUID.toString()), null).getRowCount();
     }
 
-    private static void assertRefused(SQLFragment sql)
+    private static void assertRefused(Runnable action)
     {
-        try
-        {
-            new SqlExecutor(TargetedMSManager.getSchema()).execute(sql);
-            fail("Expected the add-only trigger to refuse: " + sql.getRawSQL());
-        }
-        catch (DataAccessException e)
-        {
-            assertTrue(e.getMessage(), e.getMessage().contains("add-only"));
-        }
+        assertThrows(BadRequestException.class, action::run);
+    }
+
+    private static void assertRefusedByDatabase(SQLFragment sql)
+    {
+        DataAccessException e = assertThrows(DataAccessException.class,
+                () -> new SqlExecutor(TargetedMSManager.getSchema()).execute(sql));
+        assertTrue(e.getMessage(), e.getMessage().contains("add-only"));
     }
 
     private void purge()
