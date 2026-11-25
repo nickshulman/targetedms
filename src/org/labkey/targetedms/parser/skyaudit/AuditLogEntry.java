@@ -61,6 +61,7 @@ public class AuditLogEntry
     byte[] _calculatedHashBytes;
 
     private static final BigDecimal SEQUENTIAL_LOG_HASH_MIN_VERSION = new BigDecimal("20.21");
+    private static final int SHA256_HASH_LENGTH = 32;
 
     public AuditLogEntry()
     {
@@ -244,6 +245,31 @@ public class AuditLogEntry
         return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
     }
 
+    /**
+     * Skyline 26.12 and later hash new audit log entries (and the root) with SHA-256. Entries saved earlier keep their
+     * SHA-1 hashes, because those may already be recorded as anchors, so the algorithm is told by the hash length.
+     * @return true if the given Base64 hash is a SHA-256 hash
+     */
+    public static boolean isSha256Hash(String hash)
+    {
+        if (hash == null)
+            return false;
+        try
+        {
+            return Base64.getDecoder().decode(hash).length == SHA256_HASH_LENGTH;
+        }
+        catch (IllegalArgumentException e)
+        {
+            return false;
+        }
+    }
+
+    /** @return true if this entry's hash from the .skyl file is a SHA-256 hash */
+    public boolean isSha256()
+    {
+        return isSha256Hash(_entryHash);
+    }
+
     /***
      * Verifies if entry hash is correct
      * @return Returns true if hash of this entry matches with calculated hash
@@ -262,7 +288,7 @@ public class AuditLogEntry
         var utf8 = StandardCharsets.UTF_8;
         try
         {
-            MessageDigest digest = MessageDigest.getInstance("SHA1");
+            MessageDigest digest = MessageDigest.getInstance(isSha256() ? "SHA-256" : "SHA1");
             digest.update(_userName.getBytes(utf8));
             if (_extraInfo != null)
                 digest.update(_extraInfo.getBytes(utf8));

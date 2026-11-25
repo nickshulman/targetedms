@@ -77,7 +77,9 @@ public class SkylineAuditLogManager
         GUID _documentGUID;
         AuditLogTree _logTree;
         Long _runId;
-        MessageDigest _rootHash = null;
+        // The .skyl root hash is SHA-1 before Skyline 26.12 and SHA-256 after; its length tells which to compare
+        MessageDigest _rootHashSha1 = null;
+        MessageDigest _rootHashSha256 = null;
     }
 
     public SkylineAuditLogManager(@NotNull Container pContainer, @Nullable Logger jobLogger)
@@ -94,11 +96,12 @@ public class SkylineAuditLogManager
         context._runId = run.getId();
         try
         {
-            context._rootHash = MessageDigest.getInstance("SHA1");
+            context._rootHashSha1 = MessageDigest.getInstance("SHA1");
+            context._rootHashSha256 = MessageDigest.getInstance("SHA-256");
         }
         catch (NoSuchAlgorithmException e)
         {
-            _securityMgr.reportErrorForIntegrityLevel("Cannot verify root hash because SHA1 algorithm is not available.",
+            _securityMgr.reportErrorForIntegrityLevel("Cannot verify root hash because a hash algorithm is not available.",
                     SkylineAuditLogSecurityManager.INTEGRITY_LEVEL.ANY);
         }
 
@@ -196,7 +199,9 @@ public class SkylineAuditLogManager
             {
                 AuditLogEntry ent = parser.parseLogEntry();
                 ent.setDocumentGUID(pContext._documentGUID);
-                pContext._rootHash.update(ent.getEntryHash().getBytes(StandardCharsets.UTF_8));
+                byte[] entryHashBytes = ent.getEntryHash().getBytes(StandardCharsets.UTF_8);
+                pContext._rootHashSha1.update(entryHashBytes);
+                pContext._rootHashSha256.update(entryHashBytes);
                 // Insert at the beginning of the list so we can quickly iterate in reverse order for validation
                 entries.addFirst(ent);
             }
@@ -219,8 +224,10 @@ public class SkylineAuditLogManager
                 ent.setParentEntryHash(previousEntry.getEntryHash());
             }
 
-            //throw or log the results based on the integrity level setting
-            if (!ent.verifyHash())
+            //throw or log the results based on the integrity level setting. Once an entry is SHA-256 every later one
+            //must be, so an entry cannot be replaced by a weaker SHA-1 one.
+            boolean downgraded = previousEntry != null && previousEntry.isSha256() && !ent.isSha256();
+            if (downgraded || !ent.verifyHash())
             {
                 if (hashValidationFailures == 0)
                 {
@@ -288,7 +295,8 @@ public class SkylineAuditLogManager
     private void verifyPostRequisites(AuditLogImportContext pContext, SkylineAuditLogParser parser) throws AuditLogException
     {
         //verify the document-level hash if required
-        byte[] rootHashBytes = pContext._rootHash.digest();
+        MessageDigest rootHash = AuditLogEntry.isSha256Hash(parser.getEnRootHash()) ? pContext._rootHashSha256 : pContext._rootHashSha1;
+        byte[] rootHashBytes = rootHash.digest();
         String rootHashString = new String(Base64.getEncoder().encode(rootHashBytes), StandardCharsets.US_ASCII);
         if(!rootHashString.equals(parser.getEnRootHash()))
         {
@@ -457,7 +465,33 @@ public class SkylineAuditLogManager
             validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sequential.zip");
         }
 
+        /**
+         * MethodEdit_v1_sequential opened and saved by Skyline 26.12, which added one entry: the three saved entries
+         * keep their SHA-1 hashes and the new entry and the root hash are SHA-256.
+         */
+        @Test
+        public void validateSha256Hash() throws IOException, AuditLogException
+        {
+            validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sha256.zip", 5);
+        }
+
+        @Test
+        public void rejectTamperedSha256Hash() throws IOException
+        {
+            try
+            {
+                validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sha256_hacked.zip", 5);
+                fail("Import did not fail on tampered hash values");
+            }
+            catch (AuditLogException ignored) {}
+        }
+
         private void validateHashIntegrity(String fileName) throws AuditLogException, IOException
+        {
+            validateHashIntegrity(fileName, 4);
+        }
+
+        private void validateHashIntegrity(String fileName, int expectedTreeSize) throws AuditLogException, IOException
         {
             enableHashValidation();
             File logFile = UnitTestUtil.extractLogFromZip(UnitTestUtil.getSampleDataFile(fileName), _logger);
@@ -465,7 +499,7 @@ public class SkylineAuditLogManager
             importer.importAuditLogFile(_user, logFile, _docGUID, getNewRun(_docGUID));
             AuditLogTree tree = importer.buildLogTree(_docGUID);
             assertNotNull(tree);
-            assertEquals(4, tree.getTreeSize());
+            assertEquals(expectedTreeSize, tree.getTreeSize());
         }
 
         @Test
