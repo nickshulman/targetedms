@@ -4670,6 +4670,14 @@ public class TargetedMSController extends SpringActionController
         bean.setForm(form);
         bean.setRun(run);
         bean.setVersionCount(TargetedMSManager.getLinkedVersions(getUser(), getContainer(), ids, ids).size());
+        // In a Part 11 folder, link the document's recorded states and their electronic signatures
+        GUID documentGUID = run.getDocumentGUID();
+        if (documentGUID != null && AuditLogAnchorManager.isPart11Folder(getContainer())
+                && AuditLogAnchorManager.getLatestAnchor(getContainer(), documentGUID) != null)
+        {
+            bean.setRecordedStatesURL(new ActionURL(AuditLogAnchorsAction.class, getContainer())
+                    .addParameter("documentGUID", documentGUID.toString()));
+        }
 
         JspView<RunDetailsBean> runSummaryView = new JspView<>("/org/labkey/targetedms/view/runSummaryView.jsp", bean);
         runSummaryView.setFrame(WebPartView.FrameType.PORTAL);
@@ -5914,6 +5922,18 @@ public class TargetedMSController extends SpringActionController
         private RunDetailsForm _form;
         private TargetedMSRun _run;
         private int _versionCount;
+        private ActionURL _recordedStatesURL;
+
+        /** @return the page of the document's 21 CFR Part 11 recorded states, or null when it has none */
+        public ActionURL getRecordedStatesURL()
+        {
+            return _recordedStatesURL;
+        }
+
+        public void setRecordedStatesURL(ActionURL recordedStatesURL)
+        {
+            _recordedStatesURL = recordedStatesURL;
+        }
 
         public RunDetailsForm getForm()
         {
