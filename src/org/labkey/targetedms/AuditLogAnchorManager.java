@@ -48,7 +48,23 @@ public class AuditLogAnchorManager
     private static final int MAX_HASH_LENGTH = 100;
     private static final int MAX_TEXT_LENGTH = 100;
 
-    public record Entry(@NotNull String entryHash, @Nullable String parentEntryHash) {}
+    /**
+     * An audit log entry that stopped or started recording the document in a Panorama folder. The entries between
+     * a stop and the next start were made while no folder recorded the document's saves.
+     */
+    public enum RecordingChange
+    {
+        started, stopped
+    }
+
+    /** One audit log entry as Skyline sends it, with the recording change Skyline reports for it, if any. */
+    public record Entry(@NotNull String entryHash, @Nullable String parentEntryHash, @Nullable RecordingChange recordingChange)
+    {
+        public Entry(@NotNull String entryHash, @Nullable String parentEntryHash)
+        {
+            this(entryHash, parentEntryHash, null);
+        }
+    }
 
     /**
      * One save of a document: its whole audit log, oldest entry first. The server records only the entries it does
@@ -165,6 +181,25 @@ public class AuditLogAnchorManager
         row.put("SignerDisplayName", getPrintedName(signer));
         row = Table.insert(signer, TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature(), row);
         return toSignature(row);
+    }
+
+    /**
+     * @return for each of the document's anchors in this folder that recorded a recording change, those changes in
+     * the order of their entries.
+     */
+    public static @NotNull Map<Integer, List<RecordingChange>> getRecordingChanges(@NotNull Container container, @NotNull GUID documentGUID)
+    {
+        SQLFragment sql = new SQLFragment("SELECT e.AnchorId, e.RecordingChange FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry(), "e")
+                .append(" JOIN ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), "a")
+                .append(" ON e.AnchorId = a.RowId WHERE a.Container = ? AND a.DocumentGUID = ? AND e.RecordingChange IS NOT NULL")
+                .append(" ORDER BY e.AnchorId, e.OrderNumber")
+                .addAll(container.getId(), documentGUID.toString());
+        Map<Integer, List<RecordingChange>> changes = new HashMap<>();
+        new SqlSelector(TargetedMSManager.getSchema(), sql).forEachMap(row ->
+                changes.computeIfAbsent(((Number) row.get("AnchorId")).intValue(), id -> new ArrayList<>())
+                        .add(RecordingChange.valueOf((String) row.get("RecordingChange"))));
+        return changes;
     }
 
     /** @return every signature on the document's anchors in this folder, oldest first. */
@@ -332,6 +367,7 @@ public class AuditLogAnchorManager
             row.put("DocumentGUID", request.documentGUID().toString());
             row.put("EntryHash", entry.entryHash());
             row.put("ParentEntryHash", entry.parentEntryHash());
+            row.put("RecordingChange", entry.recordingChange() != null ? entry.recordingChange().name() : null);
             Table.insert(null, TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry(), row);
         }
         return toAnchor(new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor()).getMap(anchorId));

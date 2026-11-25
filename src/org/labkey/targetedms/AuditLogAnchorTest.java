@@ -36,6 +36,7 @@ import org.labkey.api.view.BadRequestException;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorReceipt;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorRequest;
 import org.labkey.targetedms.AuditLogAnchorManager.Entry;
+import org.labkey.targetedms.AuditLogAnchorManager.RecordingChange;
 import org.labkey.targetedms.AuditLogAnchorManager.Signature;
 import org.labkey.targetedms.AuditLogAnchorManager.SignatureMeaning;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogSecurityManager.INTEGRITY_LEVEL;
@@ -44,6 +45,7 @@ import org.springframework.dao.DataAccessException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The audit log anchor tables are the Part 11 record that a document's audit log reached a given state. The database
@@ -248,6 +250,24 @@ public class AuditLogAnchorTest extends Assert
         assertNotNull(latest);
         assertEquals("A", latest.headEntryHash());
         assertEquals("doc-A", latest.documentHash());
+    }
+
+    @Test
+    public void recordingChangesAreKeptWithTheirAnchor()
+    {
+        // Recording starts with the binding entry; the stop and the restart arrive together with the first save after it
+        AnchorReceipt first = AuditLogAnchorManager.anchor(_container, _user,
+                request(List.of(new Entry("A", null, RecordingChange.started))));
+        AnchorReceipt resumed = AuditLogAnchorManager.anchor(_container, _user, request(List.of(
+                new Entry("A", null, RecordingChange.started),
+                new Entry("B", "A", RecordingChange.stopped),
+                new Entry("C", "B"),
+                new Entry("D", "C", RecordingChange.started))));
+
+        Map<Integer, List<RecordingChange>> changes = AuditLogAnchorManager.getRecordingChanges(_container, DOC_GUID);
+        assertEquals(List.of(RecordingChange.started), changes.get(first.anchor().anchorId()));
+        assertEquals(List.of(RecordingChange.stopped, RecordingChange.started), changes.get(resumed.anchor().anchorId()));
+        assertTrue(AuditLogAnchorManager.getRecordingChanges(_otherContainer, DOC_GUID).isEmpty());
     }
 
     @Test

@@ -1638,6 +1638,7 @@
             <column columnName="DocumentGUID"/>
             <column columnName="EntryHash"/>
             <column columnName="ParentEntryHash"/>
+            <column columnName="RecordingChange"/>
         </columns>
     </table>
     <table tableName="AuditLogAnchorSignature" tableDbType="TABLE">

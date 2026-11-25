@@ -4282,6 +4282,8 @@ public class TargetedMSController extends SpringActionController
 
             Map<Integer, List<AuditLogAnchorManager.Signature>> signatures = AuditLogAnchorManager.getSignatures(getContainer(), documentGUID)
                     .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.Signature::anchorId));
+            Map<Integer, List<AuditLogAnchorManager.RecordingChange>> recordingChanges =
+                    AuditLogAnchorManager.getRecordingChanges(getContainer(), documentGUID);
             boolean canSign = getContainer().hasPermission(getUser(), InsertPermission.class);
 
             List<Renderable> rows = new ArrayList<>();
@@ -4293,6 +4295,7 @@ public class TargetedMSController extends SpringActionController
                     TD(recordedBy != null ? recordedBy.getDisplayName(getUser()) : String.valueOf(anchor.createdBy())),
                     TD(anchor.headEntryHash()),
                     TD(anchor.documentHash()),
+                    TD(recordingGapNote(recordingChanges.getOrDefault(anchor.anchorId(), List.of()))),
                     TD(signatures.getOrDefault(anchor.anchorId(), List.of()).stream()
                         .map(s -> DIV(s.meaning() + " by " + s.signerDisplayName() + " on " + DateUtil.formatDateTime(getContainer(), s.signed())))),
                     TD(canSign ? PageFlowUtil.link("Sign", new ActionURL(SignAuditLogAnchorAction.class, getContainer())
@@ -4300,8 +4303,21 @@ public class TargetedMSController extends SpringActionController
             }
             return new HtmlView(DOM.TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
                 TR(DOM.TH("Recorded"), DOM.TH("Recorded by"), DOM.TH("Audit log head"), DOM.TH("Document hash"),
-                    DOM.TH("Signatures"), DOM.TH("")),
+                    DOM.TH("Recording"), DOM.TH("Signatures"), DOM.TH("")),
                 rows));
+        }
+
+        /**
+         * Describes the recording changes in a recorded state's new entries. A stop means the entries after it, up to
+         * the next start, were made while no Panorama folder recorded the document's saves.
+         */
+        private static @Nullable String recordingGapNote(List<AuditLogAnchorManager.RecordingChange> changes)
+        {
+            if (changes.contains(AuditLogAnchorManager.RecordingChange.stopped))
+                return "Recording stopped and later resumed: this state includes changes saved while the document was not recorded";
+            if (changes.contains(AuditLogAnchorManager.RecordingChange.started))
+                return "Recording started";
+            return null;
         }
 
         @Override
@@ -4580,7 +4596,9 @@ public class TargetedMSController extends SpringActionController
                 for (int i = 0; i < jsonEntries.length(); i++)
                 {
                     JSONObject entry = jsonEntries.getJSONObject(i);
-                    entries.add(new AuditLogAnchorManager.Entry(entry.getString("entryHash"), entry.optString("parentEntryHash", null)));
+                    String recording = entry.optString("recording", null);
+                    entries.add(new AuditLogAnchorManager.Entry(entry.getString("entryHash"), entry.optString("parentEntryHash", null),
+                            recording != null ? AuditLogAnchorManager.RecordingChange.valueOf(recording) : null));
                 }
                 _request = new AuditLogAnchorManager.AnchorRequest(
                         new GUID(json.getString("documentGUID")),
