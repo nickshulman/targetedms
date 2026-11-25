@@ -4236,19 +4236,72 @@ public class TargetedMSController extends SpringActionController
         public Object execute(AnchorAuditLogForm form, BindException errors)
         {
             AuditLogAnchorManager.AnchorReceipt receipt = AuditLogAnchorManager.anchor(getContainer(), getUser(), form.getRequest());
-            User createdBy = UserManager.getUser(receipt.createdBy());
-
             ApiSimpleResponse response = new ApiSimpleResponse("success", true);
-            response.put("anchorId", receipt.anchorId());
-            response.put("documentGUID", receipt.documentGUID().toString());
-            response.put("headEntryHash", receipt.headEntryHash());
-            response.put("serverUser", createdBy != null ? createdBy.getEmail() : null);
-            response.put("serverUserDisplayName", createdBy != null ? createdBy.getFriendlyName() : null);
-            // UTC instant, so the receipt's time does not depend on the server's time zone
-            response.put("serverTime", receipt.created().toInstant().toString());
+            response.putAll(toJson(receipt.anchor()));
             response.put("alreadyAnchored", receipt.alreadyAnchored());
             return response;
         }
+    }
+
+    /**
+     * Returns the latest anchor recorded for a Skyline document in this folder, which Skyline compares with the
+     * document's audit log when it opens a Part 11 document. {@code anchor} is null when nothing is recorded here.
+     */
+    @RequiresPermission(ReadPermission.class)
+    public static class GetAuditLogAnchorAction extends ReadOnlyApiAction<DocumentGUIDForm>
+    {
+        @Override
+        public Object execute(DocumentGUIDForm form, BindException errors)
+        {
+            if (!AuditLogAnchorManager.isPart11Folder(getContainer()))
+                throw new BadRequestException("This folder is not set up for 21 CFR Part 11 audit logs");
+
+            GUID documentGUID;
+            try
+            {
+                documentGUID = new GUID(StringUtils.trimToEmpty(form.getDocumentGUID()));
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new BadRequestException("documentGUID is not a valid GUID");
+            }
+
+            AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getLatestAnchor(getContainer(), documentGUID);
+            ApiSimpleResponse response = new ApiSimpleResponse("success", true);
+            response.put("anchor", anchor != null ? toJson(anchor) : null);
+            return response;
+        }
+    }
+
+    public static class DocumentGUIDForm
+    {
+        private String _documentGUID;
+
+        public String getDocumentGUID()
+        {
+            return _documentGUID;
+        }
+
+        public void setDocumentGUID(String documentGUID)
+        {
+            _documentGUID = documentGUID;
+        }
+    }
+
+    private static Map<String, Object> toJson(AuditLogAnchorManager.Anchor anchor)
+    {
+        User createdBy = UserManager.getUser(anchor.createdBy());
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("anchorId", anchor.anchorId());
+        response.put("documentGUID", anchor.documentGUID().toString());
+        response.put("headEntryHash", anchor.headEntryHash());
+        response.put("documentHash", anchor.documentHash());
+        response.put("skydHash", anchor.skydHash());
+        response.put("serverUser", createdBy != null ? createdBy.getEmail() : null);
+        response.put("serverUserDisplayName", createdBy != null ? createdBy.getFriendlyName() : null);
+        // UTC instant, so the receipt's time does not depend on the server's time zone
+        response.put("serverTime", anchor.created().toInstant().toString());
+        return response;
     }
 
     public static class AnchorAuditLogForm implements ApiJsonForm

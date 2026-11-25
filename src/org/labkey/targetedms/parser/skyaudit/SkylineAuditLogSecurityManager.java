@@ -32,7 +32,7 @@ public class SkylineAuditLogSecurityManager
 
     public enum INTEGRITY_LEVEL
     {
-        ANY(0), HASH(1), RSA(2);
+        ANY(0), HASH(1), PART11(2);
 
         private final int value;
         INTEGRITY_LEVEL(int pValue){this.value = pValue;}

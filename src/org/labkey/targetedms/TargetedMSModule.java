@@ -178,7 +178,7 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
         List<ModuleProperty.Option> auditOptions = List.of(
             new ModuleProperty.Option("0 - No Verification", "0"),
             new ModuleProperty.Option("1 - Hash Verification", "1"),
-            new ModuleProperty.Option("2 - RSA Verification", "2")
+            new ModuleProperty.Option("2 - 21 CFR Part 11 (Hash Verification and server-anchored audit logs)", "2")
         );
         // Set up the properties for controlling how chromatograms are managed in DB vs files
         SKYLINE_AUDIT_LEVEL_PROPERTY = new ModuleProperty(this, "Audit log integrity level for the uploaded Skyline documents");
@@ -191,7 +191,7 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
                 0 means that no audit log is required. If the log file is present in the uploaded file it will be parsed and loaded as is.
                  \
                 1 means that audit log is required and its integrity will be verified using MD5 hash-based algorithm. If log integrity verification fails the document upload will be cancelled.\s
-                2 means that audit log is required and its integrity will be verified using RSA-encryption algorithm. If log integrity verification fails the document upload will be cancelled.""");
+                2 (21 CFR Part 11) verifies uploads as level 1 does, and also lets Skyline record the hashes of each saved audit log state on this server, so later changes to a document's audit log can be detected.""");
         SKYLINE_AUDIT_LEVEL_PROPERTY.setShowDescriptionInline(true);
         addModuleProperty(SKYLINE_AUDIT_LEVEL_PROPERTY);
         //------------------------rr
