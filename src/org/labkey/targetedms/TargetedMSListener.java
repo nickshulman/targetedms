@@ -31,6 +31,9 @@ public class TargetedMSListener implements ContainerManager.ContainerListener
     @Override
     public void containerDeleted(Container c, User user)
     {
+        // Before anything is deleted, since the whole delete is one transaction
+        AuditLogAnchorManager.checkFolderCanBeDeleted(c);
+
         // Delete any runs that might have failed to fully import and therefore won't have a wrapper experiment run.
         // See issue 34752
         TargetedMSManager.deleteIncludingExperimentWrapper(c, user);

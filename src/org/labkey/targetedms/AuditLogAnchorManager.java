@@ -207,6 +207,19 @@ public class AuditLogAnchorManager
         return new SkylineAuditLogSecurityManager(container, null).getIntegrityLevel() == SkylineAuditLogSecurityManager.INTEGRITY_LEVEL.PART11;
     }
 
+    /**
+     * Refuses to delete a folder that holds anchors. They are add-only records that reference the folder, so without
+     * this the delete would fail deep in the database with an error that does not say why.
+     */
+    public static void checkFolderCanBeDeleted(@NotNull Container container)
+    {
+        if (new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), SimpleFilter.createContainerFilter(container), null).exists())
+        {
+            throw new BadRequestException("The folder " + container.getPath() + " cannot be deleted because it holds " +
+                    "21 CFR Part 11 audit log records for Skyline documents, which must be kept.");
+        }
+    }
+
     private static void validateRequest(AnchorRequest request)
     {
         requireText("rootHash", request.rootHash(), MAX_HASH_LENGTH);

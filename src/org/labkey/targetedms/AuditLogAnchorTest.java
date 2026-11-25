@@ -103,6 +103,21 @@ public class AuditLogAnchorTest extends Assert
     }
 
     @Test
+    public void folderWithAnchorsCannotBeDeleted()
+    {
+        Container folder = ContainerManager.ensureContainer(JunitUtil.getTestContainer(), "TargetedMSAuditLogAnchorDelete", _user);
+        setIntegrityLevel(folder, INTEGRITY_LEVEL.PART11);
+        AuditLogAnchorManager.anchor(folder, _user, request(chain("A")));
+
+        BadRequestException e = assertThrows(BadRequestException.class, () -> ContainerManager.delete(folder, _user));
+        assertTrue(e.getMessage(), e.getMessage().contains("21 CFR Part 11"));
+        assertNotNull(ContainerManager.getForId(folder.getId()));
+
+        purge();
+        assertTrue(ContainerManager.delete(folder, _user));
+    }
+
+    @Test
     public void firstAnchorRecordsChain()
     {
         AnchorReceipt receipt = anchor("A", "B");
