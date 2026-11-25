@@ -51,12 +51,11 @@ public class AuditLogAnchorManager
     public record Entry(@NotNull String entryHash, @Nullable String parentEntryHash) {}
 
     /**
-     * One save of a document: the audit log entries it added, oldest first. A save after an undo can add no
-     * entries; its head is then {@code parentEntryHash}, an entry already recorded.
+     * One save of a document: its whole audit log, oldest entry first. The server records only the entries it does
+     * not already hold, so a client keeps no record of what it has sent.
      */
     public record AnchorRequest(
             @NotNull GUID documentGUID,
-            @Nullable String parentEntryHash,
             @NotNull List<Entry> entries,
             @NotNull String rootHash,
             @NotNull String documentHash,
@@ -67,9 +66,9 @@ public class AuditLogAnchorManager
             @NotNull Date clientTime,
             int clientTimeZoneOffset)
     {
-        public @Nullable String headEntryHash()
+        public @NotNull String headEntryHash()
         {
-            return entries.isEmpty() ? parentEntryHash : entries.getLast().entryHash();
+            return entries.getLast().entryHash();
         }
     }
 
@@ -215,14 +214,13 @@ public class AuditLogAnchorManager
         requireText("formatVersion", request.formatVersion(), MAX_TEXT_LENGTH);
         requireText("skylineVersion", request.skylineVersion(), MAX_TEXT_LENGTH);
         requireText("clientUserName", request.clientUserName(), MAX_TEXT_LENGTH);
-        optionalText("parentEntryHash", request.parentEntryHash(), MAX_HASH_LENGTH);
         optionalText("skydHash", request.skydHash(), MAX_HASH_LENGTH);
 
-        if (request.headEntryHash() == null)
+        if (request.entries().isEmpty())
             throw new BadRequestException("No audit log entries to anchor");
 
-        // Each entry must chain from the one before it, the first from the anchor's parent
-        String expectedParent = request.parentEntryHash();
+        // The chain starts at the beginning of the log, and each entry follows the one before it
+        String expectedParent = null;
         for (Entry entry : request.entries())
         {
             requireText("entryHash", entry.entryHash(), MAX_HASH_LENGTH);
@@ -242,49 +240,31 @@ public class AuditLogAnchorManager
         if (anchoredContainers.stream().anyMatch(id -> !container.getId().equals(id)))
             throw new BadRequestException("This Skyline document is already recorded in a different folder");
 
+        // The entries the server already holds must be a leading part of the chain, recorded with the same parents
         Map<String, AnchoredEntry> existing = getAnchoredEntries(documentGUID, request.entries());
-        if (existing.size() == request.entries().size())
-            return recordReturnToRecordedEntries(container, user, request, existing);
-        if (!existing.isEmpty())
-            throw new BadRequestException("Some of these audit log entries are already recorded and some are not; send only the new entries");
-
-        if (anchoredContainers.isEmpty())
+        int recordedCount = 0;
+        while (recordedCount < request.entries().size() && existing.containsKey(request.entries().get(recordedCount).entryHash()))
         {
-            if (request.parentEntryHash() != null)
-                throw new BadRequestException("The first anchor for a document must start at the beginning of its audit log");
-        }
-        else
-        {
-            if (request.parentEntryHash() == null)
-                throw new BadRequestException("This document's audit log is already recorded and cannot start over");
-            if (getAnchoredEntries(documentGUID, List.of(new Entry(request.parentEntryHash(), null))).isEmpty())
-                throw new BadRequestException("Audit log entry " + request.parentEntryHash() + " has not been recorded for this document");
-        }
-
-        return new AnchorReceipt(insertAnchor(container, user, request, request.entries()), false);
-    }
-
-    /**
-     * Every entry in the request is already recorded (or it has none): either a retry of the latest save, or a save
-     * whose log head returned to recorded entries (undo, or undo then redo). The latter records a new anchor for the
-     * save without adding entries.
-     */
-    private static AnchorReceipt recordReturnToRecordedEntries(Container container, User user, AnchorRequest request,
-                                                               Map<String, AnchoredEntry> existing)
-    {
-        if (request.entries().isEmpty()
-                && getAnchoredEntries(request.documentGUID().toString(), List.of(new Entry(request.headEntryHash(), null))).isEmpty())
-            throw new BadRequestException("Audit log entry " + request.headEntryHash() + " has not been recorded for this document");
-
-        for (Entry entry : request.entries())
-        {
+            Entry entry = request.entries().get(recordedCount);
             if (!StringUtils.equals(entry.parentEntryHash(), existing.get(entry.entryHash()).parentEntryHash()))
                 throw new BadRequestException("Audit log entry " + entry.entryHash() + " was recorded with a different parent");
+            recordedCount++;
         }
-        Anchor latest = getLatestAnchor(container, request.documentGUID());
-        if (latest != null && isSameSave(latest, request))
-            return new AnchorReceipt(latest, true);
-        return new AnchorReceipt(insertAnchor(container, user, request, List.of()), false);
+        if (existing.size() > recordedCount)
+            throw new BadRequestException("This audit log contains recorded entries after entries that were never recorded");
+        if (recordedCount == 0 && !anchoredContainers.isEmpty())
+            throw new BadRequestException("This document's audit log is already recorded and cannot start over");
+
+        List<Entry> newEntries = request.entries().subList(recordedCount, request.entries().size());
+        if (newEntries.isEmpty())
+        {
+            // The head is an entry already recorded: a retry of the latest save, or a save whose log returned to
+            // recorded entries (undo, or undo then redo), which records a new anchor without adding entries.
+            Anchor latest = getLatestAnchor(container, request.documentGUID());
+            if (latest != null && isSameSave(latest, request))
+                return new AnchorReceipt(latest, true);
+        }
+        return new AnchorReceipt(insertAnchor(container, user, request, newEntries), false);
     }
 
     private static boolean isSameSave(Anchor anchor, AnchorRequest request)
@@ -316,7 +296,8 @@ public class AuditLogAnchorManager
         Map<String, Object> anchor = new HashMap<>();
         anchor.put("Container", container.getId());
         anchor.put("DocumentGUID", request.documentGUID().toString());
-        anchor.put("ParentEntryHash", request.parentEntryHash());
+        // The entry this save's new entries chain from; for a save that added none, the recorded entry it returned to
+        anchor.put("ParentEntryHash", newEntries.isEmpty() ? request.headEntryHash() : newEntries.getFirst().parentEntryHash());
         anchor.put("HeadEntryHash", request.headEntryHash());
         anchor.put("RootHash", request.rootHash());
         anchor.put("DocumentHash", request.documentHash());

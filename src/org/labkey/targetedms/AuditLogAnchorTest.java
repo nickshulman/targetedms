@@ -15,7 +15,6 @@
  */
 package org.labkey.targetedms;
 
-import org.jetbrains.annotations.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -78,7 +77,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void anchorRowsCannotBeUpdated()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor())
                 .append(" SET HeadEntryHash = ? WHERE RowId = ?").addAll("forged", anchorId));
         assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
@@ -88,7 +87,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void anchorRowsCannotBeDeleted()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         assertRefusedByDatabase(new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry())
                 .append(" WHERE AnchorId = ?").add(anchorId));
         assertRefusedByDatabase(new SQLFragment("TRUNCATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry()));
@@ -98,7 +97,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void explicitPurgeDeletesAnchorRows()
     {
-        anchor(null, "A");
+        anchor("A");
         purge();
         assertEquals(0, countEntries());
     }
@@ -106,7 +105,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void firstAnchorRecordsChain()
     {
-        AnchorReceipt receipt = anchor(null, "A", "B");
+        AnchorReceipt receipt = anchor("A", "B");
         assertFalse(receipt.alreadyAnchored());
         assertEquals("B", receipt.anchor().headEntryHash());
         assertEquals(_user.getUserId(), receipt.anchor().createdBy());
@@ -116,8 +115,8 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void repeatedAnchorReturnsOriginalReceipt()
     {
-        AnchorReceipt first = anchor(null, "A", "B");
-        AnchorReceipt retry = anchor(null, "A", "B");
+        AnchorReceipt first = anchor("A", "B");
+        AnchorReceipt retry = anchor("A", "B");
         assertTrue(retry.alreadyAnchored());
         assertEquals(first.anchor().anchorId(), retry.anchor().anchorId());
         assertEquals(first.anchor().created(), retry.anchor().created());
@@ -125,76 +124,72 @@ public class AuditLogAnchorTest extends Assert
     }
 
     @Test
-    public void anchorExtendsRecordedChain()
+    public void anchorRecordsOnlyUnrecordedEntries()
     {
-        anchor(null, "A", "B");
-        AnchorReceipt receipt = anchor("B", "C");
+        anchor("A", "B");
+        AnchorReceipt receipt = anchor("A", "B", "C", "D");
         assertFalse(receipt.alreadyAnchored());
-        assertEquals(3, countEntries());
+        assertEquals("D", receipt.anchor().headEntryHash());
+        assertEquals(4, countEntries());
     }
 
     @Test
     public void anchorBranchesFromEarlierRecordedEntry()
     {
         // Undo followed by a different change branches the log from an earlier entry
-        anchor(null, "A", "B");
+        anchor("A", "B");
         anchor("A", "D");
         assertEquals(3, countEntries());
     }
 
     @Test
-    public void firstAnchorMustStartAtBeginningOfLog()
+    public void chainMustStartAtBeginningOfLog()
     {
-        assertRefused(() -> anchor("X", "A"));
-    }
-
-    @Test
-    public void anchorFromUnrecordedParentIsRefused()
-    {
-        anchor(null, "A");
-        assertRefused(() -> anchor("X", "B"));
+        assertRefused(() -> AuditLogAnchorManager.anchor(_container, _user,
+                request(List.of(new Entry("A", "X"), new Entry("B", "A")))));
     }
 
     @Test
     public void restartingRecordedLogIsRefused()
     {
-        anchor(null, "A");
-        assertRefused(() -> anchor(null, "Z"));
+        anchor("A");
+        assertRefused(() -> anchor("Z"));
     }
 
     @Test
     public void unlinkedEntriesAreRefused()
     {
         assertRefused(() -> AuditLogAnchorManager.anchor(_container, _user,
-                request(null, List.of(new Entry("A", null), new Entry("B", "X")))));
+                request(List.of(new Entry("A", null), new Entry("B", "X")))));
     }
 
     @Test
-    public void partlyRecordedAnchorIsRefused()
+    public void recordedEntryWithDifferentParentIsRefused()
     {
-        anchor(null, "A", "B");
-        assertRefused(() -> anchor("A", "B", "C"));
+        // B was recorded after A; a chain that puts B after C contradicts the record
+        anchor("A", "B");
+        assertRefused(() -> anchor("A", "C", "B"));
     }
 
     @Test
     public void documentInAnotherFolderIsRefused()
     {
-        anchor(null, "A");
-        assertRefused(() -> AuditLogAnchorManager.anchor(_otherContainer, _user, request("A", chain("A", "B"))));
+        anchor("A");
+        assertRefused(() -> AuditLogAnchorManager.anchor(_otherContainer, _user, request(chain("A", "B"))));
     }
 
     @Test
     public void folderWithoutPart11IsRefused()
     {
         setIntegrityLevel(_container, INTEGRITY_LEVEL.HASH);
-        assertRefused(() -> anchor(null, "A"));
+        assertRefused(() -> anchor("A"));
         assertEquals(0, countEntries());
     }
 
     @Test
     public void saveAfterUndoRecordsAnchorWithoutEntries()
     {
-        anchor(null, "A", "B");
+        anchor("A", "B");
         AnchorReceipt receipt = anchor("A");
         assertFalse(receipt.alreadyAnchored());
         assertEquals("A", receipt.anchor().headEntryHash());
@@ -204,7 +199,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void saveAfterRedoRecordsAnchorAtRecordedEntry()
     {
-        anchor(null, "A", "B");
+        anchor("A", "B");
         anchor("A");
         AnchorReceipt receipt = anchor("A", "B");
         assertFalse(receipt.alreadyAnchored());
@@ -215,7 +210,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void repeatedSaveAfterUndoIsRetry()
     {
-        anchor(null, "A", "B");
+        anchor("A", "B");
         AnchorReceipt first = anchor("A");
         AnchorReceipt retry = anchor("A");
         assertTrue(retry.alreadyAnchored());
@@ -223,18 +218,16 @@ public class AuditLogAnchorTest extends Assert
     }
 
     @Test
-    public void anchorWithoutEntriesMustNameRecordedEntry()
+    public void emptyAuditLogIsRefused()
     {
-        assertRefused(() -> anchor(null));
-        anchor(null, "A");
-        assertRefused(() -> anchor("X"));
+        assertRefused(this::anchor);
     }
 
     @Test
     public void latestAnchorIsMostRecentSave()
     {
         assertNull(AuditLogAnchorManager.getLatestAnchor(_container, DOC_GUID));
-        anchor(null, "A", "B");
+        anchor("A", "B");
         anchor("A");
         AuditLogAnchorManager.Anchor latest = AuditLogAnchorManager.getLatestAnchor(_container, DOC_GUID);
         assertNotNull(latest);
@@ -245,14 +238,14 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void latestAnchorIsNotVisibleFromAnotherFolder()
     {
-        anchor(null, "A");
+        anchor("A");
         assertNull(AuditLogAnchorManager.getLatestAnchor(_otherContainer, DOC_GUID));
     }
 
     @Test
     public void signatureRecordsMeaningAndPrintedName()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         Signature signature = AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved);
         assertEquals(SignatureMeaning.Approved, signature.meaning());
         assertEquals(_user.getUserId(), signature.signedBy());
@@ -266,7 +259,7 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void signerCanGiveEachMeaningOnce()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Reviewed);
         AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved);
         assertRefused(() -> AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved));
@@ -276,14 +269,14 @@ public class AuditLogAnchorTest extends Assert
     @Test
     public void signingStateInAnotherFolderIsRefused()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         assertRefused(() -> AuditLogAnchorManager.sign(_otherContainer, _user, anchorId, SignatureMeaning.Approved));
     }
 
     @Test
     public void signatureRowsCannotBeChanged()
     {
-        int anchorId = anchor(null, "A").anchor().anchorId();
+        int anchorId = anchor("A").anchor().anchorId();
         int signatureId = AuditLogAnchorManager.sign(_container, _user, anchorId, SignatureMeaning.Approved).signatureId();
         assertRefusedByDatabase(new SQLFragment("UPDATE ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorSignature())
                 .append(" SET Meaning = ? WHERE RowId = ?").addAll(SignatureMeaning.Authored.name(), signatureId));
@@ -297,15 +290,16 @@ public class AuditLogAnchorTest extends Assert
                 .saveValue(null, container, Integer.toString(level.getValue()));
     }
 
-    private AnchorReceipt anchor(@Nullable String parentEntryHash, String... entryHashes)
+    /** Anchors a save whose audit log is the given entry hashes, oldest first. */
+    private AnchorReceipt anchor(String... entryHashes)
     {
-        return AuditLogAnchorManager.anchor(_container, _user, request(parentEntryHash, chain(parentEntryHash, entryHashes)));
+        return AuditLogAnchorManager.anchor(_container, _user, request(chain(entryHashes)));
     }
 
-    private static List<Entry> chain(@Nullable String parentEntryHash, String... entryHashes)
+    private static List<Entry> chain(String... entryHashes)
     {
         List<Entry> entries = new ArrayList<>();
-        String parent = parentEntryHash;
+        String parent = null;
         for (String hash : entryHashes)
         {
             entries.add(new Entry(hash, parent));
@@ -315,10 +309,10 @@ public class AuditLogAnchorTest extends Assert
     }
 
     /** The document hash follows the log head, as it would for a real save. */
-    private static AnchorRequest request(@Nullable String parentEntryHash, List<Entry> entries)
+    private static AnchorRequest request(List<Entry> entries)
     {
-        String head = entries.isEmpty() ? parentEntryHash : entries.getLast().entryHash();
-        return new AnchorRequest(DOC_GUID, parentEntryHash, entries, "root", "doc-" + head, null,
+        String head = entries.isEmpty() ? null : entries.getLast().entryHash();
+        return new AnchorRequest(DOC_GUID, entries, "root", "doc-" + head, null,
                 "26.1", "26.1.0", "DOMAIN\\user", new Date(), 0);
     }
 

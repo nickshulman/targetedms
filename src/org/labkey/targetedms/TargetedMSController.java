@@ -4579,7 +4579,6 @@ public class TargetedMSController extends SpringActionController
                 }
                 _request = new AuditLogAnchorManager.AnchorRequest(
                         new GUID(json.getString("documentGUID")),
-                        json.optString("parentEntryHash", null),
                         entries,
                         json.getString("rootHash"),
                         json.getString("documentHash"),
