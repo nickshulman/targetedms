@@ -21,9 +21,12 @@ plugins {
 }
 
 repositories {
-   // lib/SkylineAlgorithms-<version>.jar, which no Maven repository has
-   flatDir {
-      dirs 'lib'
+   // SkylineAlgorithms, until it is published somewhere official
+   maven {
+      url "https://proteome.gs.washington.edu/~nicksh/maven"
+      content {
+         includeGroup "org.proteowizard"
+      }
    }
 }
 
@@ -55,11 +58,11 @@ dependencies
    )
    // Skyline's .skyd reader: the Java binding and the Windows and Linux native libraries, built by
    // pwiz_tools/Shared/SkylineAlgorithmsNative/Publish-SkylineAlgorithmsJar.ps1 in the ProteoWizard
-   // repository and kept in lib (see the repositories block)
+   // repository (see the repositories block)
    BuildUtils.addExternalDependency(
            project,
            new ExternalDependency(
-                   "org.proteowizard:SkylineAlgorithms:1.0",
+                   "org.proteowizard:SkylineAlgorithms:0.1.0",
                    "SkylineAlgorithms",
                    "ProteoWizard",
                    "https://github.com/ProteoWizard/pwiz/tree/master/pwiz_tools/Shared/SkylineAlgorithmsNative",
