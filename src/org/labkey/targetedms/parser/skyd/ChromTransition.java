@@ -14,55 +14,26 @@
  */
 package org.labkey.targetedms.parser.skyd;
 
-import org.apache.poi.util.LittleEndianInput;
 import org.labkey.targetedms.parser.SignedMz;
 
 /**
- * Structure for a transition within a ChromGroupHeaderInfo.
+ * One chromatogram of a group, as Skyline's library reads it from a .skyd file of any version.
  */
 public class ChromTransition
 {
-    double _product;
-    private float _extractionWidth;
-    private float _driftTime;
-    private float _driftTimeExtractionWidth;
-    private short _flagBits;
-    private short _optimizationStep;
+    private final double _product;
+    private final short _flagBits;
+    private final short _optimizationStep;
 
-    public ChromTransition(CacheFormatVersion cacheFormatVersion, LittleEndianInput dataInputStream)
+    public ChromTransition(SkylineAlgorithms.TransitionStruct transition)
     {
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Four) <= 0) {
-            _product = Float.intBitsToFloat(dataInputStream.readInt());
-        } else if (cacheFormatVersion.compareTo(CacheFormatVersion.Six) <= 0) {
-            _product = dataInputStream.readDouble();
-            _extractionWidth = Float.intBitsToFloat(dataInputStream.readInt());
-            _flagBits = dataInputStream.readShort();
-            _optimizationStep = dataInputStream.readShort();
-        } else {
-            _product = dataInputStream.readDouble();
-            _extractionWidth = Float.intBitsToFloat(dataInputStream.readInt());
-            _driftTime = Float.intBitsToFloat(dataInputStream.readInt());
-            _driftTimeExtractionWidth = Float.intBitsToFloat(dataInputStream.readInt());
-            _flagBits = dataInputStream.readShort();
-            _optimizationStep = dataInputStream.readShort();
-        }
-    }
-
-    public static int getStructSize(CacheFormatVersion cacheFormatVersion) {
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Five) < 0) {
-            return 4;
-        }
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Six) <= 0) {
-            return 16;
-        }
-        return 24;
+        _product = transition.product;
+        _flagBits = transition.flags;
+        _optimizationStep = transition.optimization_step;
     }
 
     public SignedMz getProduct(ChromGroupHeaderInfo chromGroupHeaderInfo) {
-        if (chromGroupHeaderInfo.isNegativePolarity()) {
-            return new SignedMz(Math.abs(_product), true);
-        }
-        return new SignedMz(Math.abs(_product), false);
+        return new SignedMz(Math.abs(_product), chromGroupHeaderInfo.isNegativePolarity());
     }
 
     public int getOptimizationStep() {

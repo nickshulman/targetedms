@@ -26,6 +26,7 @@ import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.targetedms.PanoramaBadDataException;
 import org.labkey.targetedms.TargetedMSRun;
+import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
 
 import java.io.IOException;
 import java.nio.channels.SeekableByteChannel;
@@ -34,7 +35,6 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
-import java.util.zip.DataFormatException;
 
 /**
  * User: vsharma
@@ -209,17 +209,16 @@ public abstract class AbstractChromInfo extends ChromInfo<PrecursorChromInfoAnno
                 return null;
             }
 
-            byte[] uncompressedBytes = SkylineBinaryParser.uncompressStoredBytes(compressedBytes, getUncompressedSize(), _numPoints, getNumTransitions());
-            return binaryFormat.readChromatogram(uncompressedBytes, _numPoints, getNumTransitions(), status);
+            return binaryFormat.readChromatogram(compressedBytes, getUncompressedSize(), _numPoints, getNumTransitions(), status);
         }
-        catch (DataFormatException e)
+        catch (SkylineAlgorithms.SkylineAlgorithmsException e)
         {
+            if (e.getStatus() != SkylineAlgorithms.STATUS_INVALID_DATA)
+            {
+                throw UnexpectedException.wrap(e);
+            }
             // Data was mangled. Don't report the exception but throw with specifics to let an admin track down the file if desired
             throw new PanoramaBadDataException("Unable to load chromatogram for run " + run.getId() + " in document " + run.getFileName() + " in " + run.getContainer().getPath() + " starting at offset " + getChromatogramOffset(), e);
-        }
-        catch (IOException e)
-        {
-            throw UnexpectedException.wrap(e);
         }
     }
 

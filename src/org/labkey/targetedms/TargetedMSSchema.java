@@ -86,7 +86,6 @@ import org.labkey.api.writer.HtmlWriter;
 import org.labkey.panoramapremium.query.QCEmailNotificationsTable;
 import org.labkey.targetedms.parser.Chromatogram;
 import org.labkey.targetedms.parser.ChromatogramBinaryFormat;
-import org.labkey.targetedms.parser.SkylineBinaryParser;
 import org.labkey.targetedms.query.AdminSchedulingTable;
 import org.labkey.targetedms.query.InstrumentScheduleTable;
 import org.labkey.targetedms.query.InstrumentUsagePaymentTrigger;
@@ -2070,8 +2069,7 @@ public class TargetedMSSchema extends UserSchema
                     Integer formatOrdinal = ctx.get(getChromatogramFormatKey(), Integer.class);
                     ChromatogramBinaryFormat format = formatOrdinal == null
                             ? ChromatogramBinaryFormat.Arrays : ChromatogramBinaryFormat.values()[formatOrdinal];
-                    byte[] uncompressedBytes = SkylineBinaryParser.uncompressStoredBytes(bytes, uncompressedSize, numPoints, numTransitions);
-                    Chromatogram chromatogram = format.readChromatogram(uncompressedBytes, numPoints, numTransitions, Chromatogram.SourceStatus.dbOnly);
+                    Chromatogram chromatogram = format.readChromatogram(bytes, uncompressedSize, numPoints, numTransitions, Chromatogram.SourceStatus.dbOnly);
                     return StringUtils.join(_times ? chromatogram.getTimes() : chromatogram.getIntensities(chromatogramIndex.intValue()), ',');
                 }
             }

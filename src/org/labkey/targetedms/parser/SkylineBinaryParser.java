@@ -15,39 +15,28 @@
  */
 package org.labkey.targetedms.parser;
 
-import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.Logger;
-import org.jetbrains.annotations.NotNull;
 import org.labkey.api.exp.api.DataType;
 import org.labkey.api.settings.OptionalFeatureService;
 import org.labkey.api.util.FileUtil;
 import org.labkey.targetedms.TargetedMSModule;
 import org.labkey.targetedms.parser.proto.ChromatogramGroupDataOuterClass;
-import org.labkey.targetedms.parser.skyd.CacheFormat;
-import org.labkey.targetedms.parser.skyd.CacheFormatVersion;
-import org.labkey.targetedms.parser.skyd.CacheHeaderStruct;
-import org.labkey.targetedms.parser.skyd.CachedFileHeaderStruct;
 import org.labkey.targetedms.parser.skyd.ChromGroupHeaderInfo;
 import org.labkey.targetedms.parser.skyd.ChromTransition;
-import org.labkey.targetedms.parser.skyd.StructSerializer;
+import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.RandomAccessFile;
-import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
-import java.util.EnumSet;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.zip.DataFormatException;
-import java.util.zip.Inflater;
 
 /**
- * Parses the .skyd binary file format, for chromatogram data.
- * Based on ChromatogramCache.cs and ChromHeaderInfo.cs from Skyline
+ * Reads the .skyd binary file format, for chromatogram data, with Skyline's own reader
+ * ({@link SkylineAlgorithms}), which knows every version of the format.
  */
 public class SkylineBinaryParser
 {
@@ -56,16 +45,15 @@ public class SkylineBinaryParser
     private final Logger _log;
     private FileChannel _channel;
     private RandomAccessFile _randomAccessFile;
-    private CacheFormat _cacheFormat;
-    private CacheHeaderStruct _cacheHeaderStruct;
 
     private ChromGroupHeaderInfo[] _chromatograms;
-    private byte[] _seqBytes;
+    private ChromTransition[] _transitions;
+    /** From skyd format 17; before it, {@link #_legacyTextIds} */
     private List<ChromatogramGroupId> _chromatogramGroupIds;
+    private List<SkylineAlgorithms.LegacyTextId> _legacyTextIds;
 
-
-    /** Newest supported version */
-    public static final CacheFormatVersion FORMAT_VERSION_CACHE = CacheFormatVersion.CURRENT;
+    /** The oldest .skyd format there is */
+    private static final int FORMAT_VERSION_TWO = 2;
 
     public static final DataType DATA_TYPE = new DataType("skyd");
 
@@ -129,23 +117,41 @@ public class SkylineBinaryParser
     {
         _randomAccessFile = new RandomAccessFile(_file, "r");
         _channel = _randomAccessFile.getChannel();
-        _cacheHeaderStruct = CacheHeaderStruct.read(_channel);
-        _cacheFormat = new CacheFormat(_cacheHeaderStruct);
+        try (var reader = new SkylineAlgorithms.SkydReader(_channel))
+        {
+            var info = reader.getInfo();
+            if (info.format_version < FORMAT_VERSION_TWO) {
+                _log.warn("Version {} is not supported for .skyd files. The earliest supported version is {}. Skipping chromatogram import.", info.format_version, FORMAT_VERSION_TWO);
+                return;
+            }
+            int newestReadable = SkylineAlgorithms.getNewestReadableSkydVersion();
+            if (info.version_required > newestReadable) {
+                _log.warn("Version {} is not supported for .skyd files. The newest supported version is {}. Skipping chromatogram import.", info.version_required, newestReadable);
+                return;
+            }
 
-        if (_cacheFormat.getFormatVersion().compareTo(CacheFormatVersion.Two) < 0) {
-            _log.warn("Version {} is not supported for .skyd files. The earliest supported version is {}. Skipping chromatogram import.", _cacheFormat.getFormatVersion(), CacheFormatVersion.Two);
-            return;
+            _cacheFiles = Arrays.stream(reader.getFiles(info.file_count)).map(CachedFile::new).toArray(CachedFile[]::new);
+            byte[] groupIdsProto = reader.getGroupIdsProto();
+            if (groupIdsProto != null)
+            {
+                _chromatogramGroupIds = ChromatogramGroupId.fromProtos(
+                        ChromatogramGroupDataOuterClass.ChromatogramGroupIdsProto.parseFrom(groupIdsProto));
+            }
+            else
+            {
+                _legacyTextIds = new ArrayList<>(info.legacy_text_id_count);
+                for (int i = 0; i < info.legacy_text_id_count; i++)
+                {
+                    _legacyTextIds.add(reader.getLegacyTextId(i));
+                }
+            }
+            _log.debug("Starting to load chromatogram headers");
+            _chromatograms = new ChromGroupHeaderInfo[info.group_count];
+            reader.forEachGroupHeader(info.group_count, (i, header) -> _chromatograms[i] = new ChromGroupHeaderInfo(header));
+            _transitions = new ChromTransition[info.transition_count];
+            reader.forEachTransition(info.transition_count, (i, transition) -> _transitions[i] = new ChromTransition(transition));
+            _log.debug("Done loading chromatogram headers");
         }
-        if (_cacheFormat.getVersionRequired().compareTo(FORMAT_VERSION_CACHE) > 0) {
-            _log.warn("Version {} is not supported for .skyd files. The newest supported version is {}. Skipping chromatogram import.", _cacheFormat.getVersionRequired(), FORMAT_VERSION_CACHE);
-            return;
-        }
-
-        parseChromatogramGroupIds();
-        parseFiles();
-        _log.debug("Starting to load chromatogram headers");
-        parseChromatograms();
-        _log.debug("Done loading chromatogram headers");
     }
 
     public static class CachedFile
@@ -154,15 +160,18 @@ public class SkylineBinaryParser
         private final String _sampleId;
         private final String _serialNumber;
         private final String _instrumentInfo;
-        private final EnumSet<CachedFileHeaderStruct.Flags> _flags;
+        private final int _flags;
 
-        public CachedFile(String filePath, String sampleId, String serialNumber, String instrumentInfo, EnumSet<CachedFileHeaderStruct.Flags> flags)
+        // skyline_cached_file.flags
+        private static final int SINGLE_MATCH_MZ = 0x02;
+
+        public CachedFile(SkylineAlgorithms.CachedFileStruct file)
         {
-            _filePath = filePath;
-            _sampleId = sampleId;
-            _serialNumber = serialNumber;
-            _instrumentInfo = instrumentInfo;
-            _flags = flags;
+            _filePath = Objects.toString(file.getFilePath(), "");
+            _sampleId = file.getSampleId();
+            _serialNumber = file.getSerialNumber();
+            _instrumentInfo = file.getInstrumentInfo();
+            _flags = file.flags;
         }
 
         public String getFilePath()
@@ -187,77 +196,8 @@ public class SkylineBinaryParser
 
         public boolean IsSingleMatchMz()
         {
-            return _flags.contains(CachedFileHeaderStruct.Flags.single_match_mz);
+            return 0 != (_flags & SINGLE_MATCH_MZ);
         }
-    }
-
-    private void parseFiles() throws IOException
-    {
-        CacheFormat cacheFormat = _cacheFormat;
-        CacheHeaderStruct cacheHeaderStruct = _cacheHeaderStruct;
-        StructSerializer<CachedFileHeaderStruct> cachedFileHeaderSerializer = cacheFormat.cachedFileSerializer();
-        _channel.position(cacheHeaderStruct.getLocationFiles());
-        InputStream stream = Channels.newInputStream(_channel);
-        _cacheFiles = new CachedFile[_cacheHeaderStruct.getNumFiles()];
-        for (int i = 0; i < cacheHeaderStruct.getNumFiles(); i++)
-        {
-            CachedFileHeaderStruct cachedFileStruct = cachedFileHeaderSerializer.readArray(stream, 1)[0];
-            String filePath = Objects.toString(readStringOfByteLength(stream, cachedFileStruct.getLenPath()), "");
-            String sampleId = readStringOfByteLength(stream, cachedFileStruct.getLenSampleId());
-            String serialNumber = readStringOfByteLength(stream, cachedFileStruct.getLenSerialNumber());
-            String instrumentInfoStr = readStringOfByteLength(stream, cachedFileStruct.getLenInstrumentInfo());
-
-            _cacheFiles[i] = new CachedFile(filePath, sampleId, serialNumber, instrumentInfoStr, cachedFileStruct.getFlags());
-        }
-    }
-
-    private String readStringOfByteLength(InputStream inputStream, int length) throws IOException
-    {
-        if (length <= 0)
-        {
-            return null;
-        }
-        byte[] buffer = new byte[length];
-        IOUtils.readFully(inputStream, buffer);
-        return new String(buffer, _cacheFormat.getCharset());
-    }
-
-    private void parseChromatogramGroupIds() throws IOException
-    {
-        if (_cacheFormat.getFormatVersion().compareTo(CacheFormatVersion.Eighteen) < 0)
-        {
-            return;
-        }
-        _channel.position(_cacheHeaderStruct.getLocationTextIdBytes());
-        ByteBuffer byteBuffer = ByteBuffer.allocate(_cacheHeaderStruct.getNumTextIdBytes());
-        IOUtils.readFully(_channel, byteBuffer);
-        byteBuffer.position(0);
-        var protos = ChromatogramGroupDataOuterClass.ChromatogramGroupIdsProto.parseFrom(byteBuffer);
-        _chromatogramGroupIds = ChromatogramGroupId.fromProtos(protos);
-    }
-
-    @NotNull
-    private ChromTransition[] parseTransitions(int transitionIndex, int transitionCount) throws IOException
-    {
-        var chromTransitionSerializer = _cacheFormat.chromTransitionSerializer();
-        long position = _cacheHeaderStruct.getLocationTransitions() + ((long) chromTransitionSerializer.getItemSizeOnDisk() * transitionIndex);
-        _channel.position(position);
-        return chromTransitionSerializer.readArray(Channels.newInputStream(_channel), transitionCount);
-    }
-
-    private void parseChromatograms() throws IOException
-    {
-        if (_cacheFormat.getFormatVersion().compareTo(CacheFormatVersion.Four)> 0)
-        {
-            _channel.position(_cacheHeaderStruct.getLocationTextIdBytes());
-            _seqBytes = new byte[_cacheHeaderStruct.getNumTextIdBytes()];
-            IOUtils.readFully(Channels.newInputStream(_channel), _seqBytes);
-        }
-
-        _channel.position(_cacheHeaderStruct.getLocationHeaders());
-
-        _chromatograms =_cacheFormat.chromGroupHeaderInfoSerializer().readArray(
-                Channels.newInputStream(_channel), _cacheHeaderStruct.getNumChromatograms());
     }
 
     final int getCacheFileSize()
@@ -272,16 +212,7 @@ public class SkylineBinaryParser
     public int countTransitionMatches(ChromGroupHeaderInfo header, List<? extends GeneralTransition> transitions, double tolerance)
     {
         var numChromTransitions = header.getNumTransitions();
-        ChromTransition[] chromTransitions;
-
-        try
-        {
-             chromTransitions = getTransitions(header);
-        }
-        catch (IOException e)
-        {
-            throw new RuntimeException(e);
-        }
+        ChromTransition[] chromTransitions = getTransitions(header);
         int matchCount = 0;
         for (GeneralTransition transition : transitions)
         {
@@ -297,36 +228,10 @@ public class SkylineBinaryParser
         return matchCount;
     }
 
-    public static byte[] uncompressStoredBytes(byte[] bytes, Integer uncompressedSize, int numPoints, int numTransitions) throws DataFormatException
+    public ChromTransition[] getTransitions(ChromGroupHeaderInfo chromGroupHeaderInfo)
     {
-        if(uncompressedSize == null || uncompressedSize == -1)
-        {
-            // For older data that got saved in the database without a value for uncompressedSize
-            uncompressedSize = (Integer.SIZE / 8) * numPoints * (numTransitions + 1);
-        }
-        return uncompress(bytes, uncompressedSize);
-    }
-
-    public static byte[] uncompress(byte[] bytes, int uncompressedSize) throws DataFormatException
-    {
-        if (uncompressedSize == bytes.length) {
-            return bytes;
-        }
-        ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-        Inflater inflater = new Inflater();
-        inflater.setInput(bytes);
-        byte[] buffer = new byte[65536];
-        int bytesRead;
-        while (0 != (bytesRead = inflater.inflate(buffer)))
-        {
-            byteArrayOutputStream.write(buffer, 0, bytesRead);
-        }
-        return byteArrayOutputStream.toByteArray();
-    }
-
-    public ChromTransition[] getTransitions(ChromGroupHeaderInfo chromGroupHeaderInfo) throws IOException
-    {
-        return parseTransitions(chromGroupHeaderInfo.getStartTransitionIndex(), chromGroupHeaderInfo.getNumTransitions());
+        int start = chromGroupHeaderInfo.getStartTransitionIndex();
+        return Arrays.copyOfRange(_transitions, start, start + chromGroupHeaderInfo.getNumTransitions());
     }
 
     public ChromatogramGroupId getTextId(ChromGroupHeaderInfo chromGroupHeaderInfo)
@@ -340,17 +245,17 @@ public class SkylineBinaryParser
             }
             return _chromatogramGroupIds.get(index);
         }
-        if (0 == chromGroupHeaderInfo.getTextIdLen())
+        int index = chromGroupHeaderInfo.getTextIdIndex();
+        if (index < 0)
         {
             return null;
         }
-        String textId = new String(_seqBytes, chromGroupHeaderInfo.getTextIdIndex(),
-                chromGroupHeaderInfo.getTextIdLen(), _cacheFormat.getCharset());
-        if (chromGroupHeaderInfo.getFlagValues().contains(ChromGroupHeaderInfo.FlagValues.extracted_qc_trace))
+        var textId = _legacyTextIds.get(index);
+        if (textId.isQcTrace())
         {
-            return ChromatogramGroupId.forQcTraceName(textId);
+            return ChromatogramGroupId.forQcTraceName(textId.text());
         }
-        Target target = Target.fromChromatogramTextId(textId);
+        Target target = Target.fromChromatogramTextId(textId.text());
         if (target == null)
         {
             return null;

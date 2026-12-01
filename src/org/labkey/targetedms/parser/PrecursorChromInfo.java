@@ -392,18 +392,6 @@ public class PrecursorChromInfo extends AbstractChromInfo implements Comparable<
     }
 
     @Override
-    public Integer getUncompressedSize()
-    {
-        Integer result = super.getUncompressedSize();
-        if (result == null)
-        {
-            result = (Integer.SIZE / 8) * getNumPoints() * (_numTransitions + 1);
-        }
-
-        return result;
-    }
-
-    @Override
     public String toString()
     {
         return "PrecursorChromInfo" + _generalMoleculeChromInfoId;

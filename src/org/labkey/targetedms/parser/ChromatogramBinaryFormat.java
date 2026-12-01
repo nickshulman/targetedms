@@ -2,9 +2,10 @@
  * Copyright (c) 2017-2026 LabKey Corporation
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
- * http://www.apache.org/licenses/LICENSE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -14,13 +15,9 @@
  */
 package org.labkey.targetedms.parser;
 
-import com.google.common.primitives.Floats;
-import org.apache.poi.util.LittleEndianByteArrayInputStream;
-import org.apache.poi.util.LittleEndianInput;
-import org.labkey.targetedms.parser.proto.ChromatogramGroupDataOuterClass;
+import org.jetbrains.annotations.Nullable;
+import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
 
-import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -28,6 +25,7 @@ import java.util.stream.Collectors;
  * The set of binary formats for the chromatogram data in a skyd file.
  * The ordinal values of these items are persisted in the
  * {@link PrecursorChromInfo#getChromatogramFormat()}.
+ * Skyline's library ({@link SkylineAlgorithms}) decodes both.
  */
 public enum ChromatogramBinaryFormat
 {
@@ -35,64 +33,33 @@ public enum ChromatogramBinaryFormat
      * Format that was exclusively used prior to skyd file format 12. All of the transitions in a ChromGroupHeader
      * info share one set of times.
      */
-    Arrays{
-        @Override
-        public Chromatogram readChromatogram(byte[] uncompressedBytes, int numPoints, int numTrans, Chromatogram.SourceStatus status)
-        {
-            LittleEndianInput dataInputStream = new LittleEndianByteArrayInputStream(uncompressedBytes);
-            float[] sharedTimes = readFloats(dataInputStream, numPoints);
-            List<float[]> transitionIntensities = new ArrayList<>();
-            if (numTrans == -1)
-            {
-                // We don't have any transitions, but there should still be a chromatogram
-                transitionIntensities.add(readFloats(dataInputStream, numPoints));
-            }
-            for (int i = 0; i < numTrans; i++) {
-                transitionIntensities.add(readFloats(dataInputStream, numPoints));
-            }
-            // dataInputStream also has mass errors and scan ids, but we ignore them
-
-            List<TimeIntensities> transitionTimeIntensities = transitionIntensities.stream()
-                    .map(intensities->new TimeIntensities(sharedTimes, intensities))
-                    .collect(Collectors.toList());
-
-            return new Chromatogram(transitionTimeIntensities, status);
-        }
-    },
+    Arrays(0),
     /**
      * Format which is sometimes used in skyd file format 12 and later when the transitions in a ChromGroupHeaderInfo
      * have separate sets of times. The binary format is a Google Protocol Buffer.
-     * @see ChromatogramGroupDataOuterClass
      */
-    ChromatogramGroupData {
-        @Override
-        public Chromatogram readChromatogram(byte[] uncompressedBytes, int numPoints, int numTrans, Chromatogram.SourceStatus status) throws IOException
-        {
-            ChromatogramGroupDataOuterClass.ChromatogramGroupData chromatogramGroupData
-                    = ChromatogramGroupDataOuterClass.ChromatogramGroupData.parseFrom(uncompressedBytes);
+    ChromatogramGroupData(SkylineAlgorithms.GROUP_RAW_CHROMATOGRAMS);
 
-            List<float[]> timeLists = chromatogramGroupData.getTimeListsList().stream()
-                    .map(timeList->Floats.toArray(timeList.getTimesList()))
-                    .collect(Collectors.toList());
+    /** The group header flags that select this format */
+    private final int _flags;
 
-            List<TimeIntensities> transitionTimeIntensities = new ArrayList<>();
-            for (ChromatogramGroupDataOuterClass.ChromatogramGroupData.Chromatogram chromatogram
-                    : chromatogramGroupData.getChromatogramsList()) {
-                transitionTimeIntensities.add(new TimeIntensities(timeLists.get(chromatogram.getTimeListIndex() - 1),
-                        Floats.toArray(chromatogram.getIntensitiesList())));
-            }
-            return new Chromatogram(transitionTimeIntensities, status);
-        }
-    };
-
-    public abstract Chromatogram readChromatogram(byte[] uncompressedBytes, int numPoints, int numTrans, Chromatogram.SourceStatus status) throws IOException;
-
-    private static float[] readFloats(LittleEndianInput dataInputStream, int count)
+    ChromatogramBinaryFormat(int flags)
     {
-        float[] floats = new float[count];
-        for (int i = 0; i < count; i++) {
-            floats[i] = Float.intBitsToFloat(dataInputStream.readInt());
-        }
-        return floats;
+        _flags = flags;
+    }
+
+    /**
+     * Decodes a group's chromatograms from their bytes as stored in the skyd file.
+     * @param uncompressedSize null when not known, as for data stored before LabKey saved it
+     * @param numTrans -1 for a group without transitions, which still has one chromatogram
+     */
+    public Chromatogram readChromatogram(byte[] compressedBytes, @Nullable Integer uncompressedSize, int numPoints, int numTrans,
+                                         Chromatogram.SourceStatus status) throws SkylineAlgorithms.SkylineAlgorithmsException
+    {
+        List<TimeIntensities> transitionTimeIntensities = SkylineAlgorithms.decodeChromatograms(compressedBytes,
+                        uncompressedSize, numPoints, numTrans == -1 ? 1 : numTrans, _flags).stream()
+                .map(chromatogram -> new TimeIntensities(chromatogram.times(), chromatogram.intensities()))
+                .collect(Collectors.toList());
+        return new Chromatogram(transitionTimeIntensities, status);
     }
 }

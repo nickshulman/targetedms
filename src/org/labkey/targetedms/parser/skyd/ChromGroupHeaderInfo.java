@@ -14,7 +14,6 @@
  */
 package org.labkey.targetedms.parser.skyd;
 
-import org.apache.poi.util.LittleEndianInput;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.targetedms.parser.ChromatogramBinaryFormat;
 import org.labkey.targetedms.parser.SignedMz;
@@ -22,140 +21,49 @@ import org.labkey.targetedms.parser.SignedMz;
 import java.util.EnumSet;
 
 /**
- * Structure which describes a group of chromatograms.
+ * Structure which describes a group of chromatograms, as Skyline's library reads it from a .skyd file
+ * of any version.
  */
 public class ChromGroupHeaderInfo
 {
-    // using this in the constructor for floats to avoid using non-primitive Float objects to reduce memory footprint
-    private static final float NULL_PLACEHOLDER = Float.NEGATIVE_INFINITY;
+    // Skyline's value for an unknown start or end time
+    private static final float UNKNOWN_TIME = -1;
 
-    // For reducing memory usage, following instance variables are commented out because of the
-    // absence of accessors and reading from inputStream is left to correctly advance the size of the fields
-    private int textIdIndex;
+    private final int textIdIndex;
     private final int startTransitionIndex;
-//    private int startPeakIndex;
-//    private int startScoreIndex;
     private final int numPoints;
     private final int compressedSize;
     private final EnumSet<FlagValues> flagValues;
     private final short fileIndex;
-    private short textIdLen;
     private final short numTransitions;
-//    private byte numPeaks;
-//    private byte maxPeakIndex;
-//    private byte isProcessedScans;
-//    private byte align1;
-//    private short statusId;
-//    private short statusRank;
-    private double precursor;
+    private final double precursor;
     private final long locationPoints;
     private final int uncompressedSize;
     private final float startTime;
     private final float endTime;
-//    private float collisionalCrossSection;
 
-    public ChromGroupHeaderInfo(CacheFormatVersion cacheFormatVersion, LittleEndianInput dataInputStream)
+    public ChromGroupHeaderInfo(SkylineAlgorithms.GroupHeaderStruct header)
     {
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Seventeen) > 0)
+        textIdIndex = header.text_id_index;
+        startTransitionIndex = header.start_transition_index;
+        numPoints = header.num_points;
+        compressedSize = header.compressed_size;
+        flagValues = FlagValues.fromCurrentBits(Short.toUnsignedInt(header.flags));
+        // The library gives a negative precursor m/z for negative polarity
+        if (header.precursor < 0)
         {
-            precursor = dataInputStream.readDouble();
-            locationPoints = dataInputStream.readLong();
-            uncompressedSize = dataInputStream.readInt();
-            startTransitionIndex = dataInputStream.readInt();
-            textIdIndex = dataInputStream.readInt();
-            /*startPeakIndex =*/ dataInputStream.readInt();
-            /*startScoreIndex =*/ dataInputStream.readInt();
-            numPoints = dataInputStream.readInt();
-            compressedSize = dataInputStream.readInt();
-            startTime = Float.intBitsToFloat(dataInputStream.readInt());
-            endTime = Float.intBitsToFloat(dataInputStream.readInt());
-            /*collisionalCrossSection =*/ Float.intBitsToFloat(dataInputStream.readInt());
-            numTransitions = dataInputStream.readShort();
-            flagValues = FlagValues.fromCurrentBits(dataInputStream.readShort());
-            fileIndex = dataInputStream.readShort();
-            /*ionMobilityUnits =*/ dataInputStream.readByte();
-            /*numPeaks =*/ dataInputStream.readByte();
-            /*maxPeakIndex =*/ dataInputStream.readByte();
-            if (precursor < 0)
-            {
-                flagValues.add(FlagValues.polarity_negative);
-                precursor = -precursor;
-            }
-            return;
+            flagValues.add(FlagValues.polarity_negative);
         }
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Five) < 0)
-        {
-            precursor = Float.intBitsToFloat(dataInputStream.readInt());
-            fileIndex = checkUShort(dataInputStream.readInt());
-            numTransitions = checkUShort(dataInputStream.readInt());
-            startTransitionIndex = dataInputStream.readInt();
-            /*numPeaks =*/ checkByte(dataInputStream.readInt());
-            /*startPeakIndex =*/ dataInputStream.readInt();
-            /*int maxPeakIndexInt = */dataInputStream.readInt();
-            /*maxPeakIndex = maxPeakIndexInt == -1 ? (byte) 0xff : checkByte(maxPeakIndexInt);*/
-            numPoints = dataInputStream.readInt();
-            compressedSize = dataInputStream.readInt();
-            dataInputStream.readInt(); // ignore these four bytes
-            locationPoints = dataInputStream.readLong();
-            flagValues = EnumSet.noneOf(FlagValues.class);
-        }
-        else
-        {
-            // Versions 5 through 17
-            textIdIndex = dataInputStream.readInt();
-            startTransitionIndex = dataInputStream.readInt();
-            /*startPeakIndex =*/
-            dataInputStream.readInt();
-            /*startScoreIndex =*/
-            dataInputStream.readInt();
-            numPoints = dataInputStream.readInt();
-            compressedSize = dataInputStream.readInt();
-            flagValues = FlagValues.fromLegacyBits(dataInputStream.readShort());
-            fileIndex = dataInputStream.readShort();
-            textIdLen = dataInputStream.readShort();
-            numTransitions = dataInputStream.readShort();
-            /*numPeaks =*/
-            dataInputStream.readByte();
-            /*maxPeakIndex =*/
-            dataInputStream.readByte();
-            /*isProcessedScans =*/
-            dataInputStream.readByte();
-            /*align1 =*/
-            dataInputStream.readByte();
-            /*statusId =*/
-            dataInputStream.readShort();
-            /*statusRank =*/
-            dataInputStream.readShort();
-            precursor = dataInputStream.readDouble();
-            locationPoints = dataInputStream.readLong();
-        }
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Eleven) < 0)
-        {
-            uncompressedSize = -1;
-            startTime = NULL_PLACEHOLDER;
-            endTime = NULL_PLACEHOLDER;
-        }
-        else
-        {
-            uncompressedSize = dataInputStream.readInt();
-            startTime = Float.intBitsToFloat(dataInputStream.readInt());
-            endTime = Float.intBitsToFloat(dataInputStream.readInt());
-            /*collisionalCrossSection =*/ Float.intBitsToFloat(dataInputStream.readInt());
-        }
-    }
-
-    private static byte checkByte(int value) {
-        if (value > 0xff || value < 0) {
-            throw new IllegalArgumentException();
-        }
-        return (byte) value;
-    }
-
-    private static short checkUShort(int value) {
-        if (value > 0xffff || value < 0) {
-            throw new IllegalArgumentException();
-        }
-        return (short) value;
+        fileIndex = header.file_index;
+        numTransitions = header.num_transitions;
+        precursor = header.precursor;
+        locationPoints = header.location_points;
+        uncompressedSize = header.uncompressed_size;
+        // As Skyline does for new headers: a range that is not a range is unknown. Files before format 11
+        // have 0 for both.
+        boolean knownTimes = header.start_time >= 0 && header.start_time < header.end_time;
+        startTime = knownTimes ? header.start_time : UNKNOWN_TIME;
+        endTime = knownTimes ? header.end_time : UNKNOWN_TIME;
     }
 
     public int getFileIndex()
@@ -165,10 +73,6 @@ public class ChromGroupHeaderInfo
 
     public EnumSet<FlagValues> getFlagValues() {
         return flagValues;
-    }
-
-    public static EnumSet<FlagValues> getFlagValues(long bits) {
-        return EnumFlagValues.enumSetFromFlagValues(FlagValues.class, bits);
     }
 
     public short getFlagBits()
@@ -197,8 +101,9 @@ public class ChromGroupHeaderInfo
         private final int legacyFlagValue;
 
         /**
-         * @param currentFlagValue the value that the flag has in current (skyd format 18 or greater, Skyline 23_1) skyd files.
-         * @param legacyFlagValue the value that the flag used to have in older skyd files.
+         * @param currentFlagValue the value that the flag has in current (skyd format 18 or greater, Skyline 23_1) skyd files,
+         *                         and in every header the library returns.
+         * @param legacyFlagValue the value that the flag used to have in older skyd files, still stored in SampleFileChromInfo.Flags.
          */
         FlagValues(int currentFlagValue, int legacyFlagValue)
         {
@@ -239,16 +144,6 @@ public class ChromGroupHeaderInfo
         }
     }
 
-    public static int getStructSize(CacheFormatVersion cacheFormatVersion) {
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Four) <= 0) {
-            return 48;
-        }
-        if (cacheFormatVersion.compareTo(CacheFormatVersion.Eleven) < 0) {
-            return 56;
-        }
-        return 72;
-    }
-
     public int getTextIdIndex()
     {
         return textIdIndex;
@@ -258,20 +153,6 @@ public class ChromGroupHeaderInfo
     {
         return startTransitionIndex;
     }
-
-    // leaving commented out as these getters are not being accessed and for future usage
-/*
-
-    public int getStartPeakIndex()
-    {
-        return startPeakIndex;
-    }
-
-    public int getStartScoreIndex()
-    {
-        return startScoreIndex;
-    }
-*/
 
     public int getNumPoints()
     {
@@ -283,77 +164,43 @@ public class ChromGroupHeaderInfo
         return compressedSize;
     }
 
-    public short getTextIdLen()
-    {
-        return textIdLen;
-    }
-
     public short getNumTransitions()
     {
         return numTransitions;
     }
-/*
-
-    public byte getNumPeaks()
-    {
-        return numPeaks;
-    }
-*/
 
     public long getLocationPoints()
     {
         return locationPoints;
     }
 
-    public int getUncompressedSize()
+    /**
+     * The size of the data uncompressed; null before skyd format 11, which did not store it.
+     */
+    @Nullable
+    public Integer getUncompressedSize()
     {
-        if (uncompressedSize != -1) {
-            return uncompressedSize;
-        }
-        int sizeArray = (Integer.SIZE / 8)*numPoints;
-        int sizeArrayErrors = (Short.SIZE / 8)*numPoints;
-        int sizeTotal = sizeArray*(numTransitions + 1);
-        EnumSet<FlagValues> flagValues = getFlagValues();
-        if (flagValues.contains(FlagValues.has_mass_errors))
-            sizeTotal += sizeArrayErrors*numTransitions;
-        if (flagValues.contains(FlagValues.has_ms1_scan_ids))
-            sizeTotal += (Integer.SIZE / 8)*numPoints;
-        if (flagValues.contains(FlagValues.has_frag_scan_ids))
-            sizeTotal += (Integer.SIZE / 8)*numPoints;
-        if (flagValues.contains(FlagValues.has_sim_scan_ids))
-            sizeTotal += (Integer.SIZE / 8)*numPoints;
-        return sizeTotal;
-
+        return uncompressedSize < 0 ? null : uncompressedSize;
     }
-/*
-
-    public byte getMaxPeakIndex()
-    {
-        return maxPeakIndex;
-    }
-*/
 
     @Nullable
     public Float getStartTime()
     {
-        return startTime == NULL_PLACEHOLDER ? null : startTime;
+        return startTime == UNKNOWN_TIME ? null : startTime;
     }
 
     @Nullable
     public Float getEndTime()
     {
-        return endTime == NULL_PLACEHOLDER ? null : endTime;
+        return endTime == UNKNOWN_TIME ? null : endTime;
     }
 
     public SignedMz getPrecursor() {
-        if (isNegativePolarity()) {
-            return new SignedMz(Math.abs(precursor), true);
-        }
-        return new SignedMz(Math.abs(precursor), false);
+        return new SignedMz(Math.abs(precursor), isNegativePolarity());
     }
 
     public double getPrecursorMz() {
-        return Math.abs(precursor) * (isNegativePolarity() ? -1 : 1);
+        return precursor;
     }
 
     public SignedMz toSignedMz(double mz) {
@@ -365,7 +212,7 @@ public class ChromGroupHeaderInfo
     }
 
     public boolean excludesTime(double time) {
-        if (NULL_PLACEHOLDER == startTime || NULL_PLACEHOLDER == endTime) {
+        if (getStartTime() == null || getEndTime() == null) {
             return false;
         }
         return startTime > time || endTime < time;
