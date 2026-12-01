@@ -26,7 +26,7 @@ import org.labkey.api.exp.api.ExperimentService;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.targetedms.PanoramaBadDataException;
 import org.labkey.targetedms.TargetedMSRun;
-import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
 import java.io.IOException;
 import java.nio.channels.SeekableByteChannel;

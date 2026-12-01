@@ -23,7 +23,7 @@ import org.labkey.targetedms.TargetedMSModule;
 import org.labkey.targetedms.parser.proto.ChromatogramGroupDataOuterClass;
 import org.labkey.targetedms.parser.skyd.ChromGroupHeaderInfo;
 import org.labkey.targetedms.parser.skyd.ChromTransition;
-import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
 import java.io.File;
 import java.io.IOException;

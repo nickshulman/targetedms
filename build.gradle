@@ -20,6 +20,13 @@ plugins {
    id 'org.labkey.build.module'
 }
 
+repositories {
+   // lib/SkylineAlgorithms-<version>.jar, which no Maven repository has
+   flatDir {
+      dirs 'lib'
+   }
+}
+
 dependencies
 {
    BuildUtils.addExternalDependency(
@@ -44,6 +51,21 @@ dependencies
                    ExternalDependency.APACHE_2_LICENSE_NAME,
                    ExternalDependency.APACHE_2_LICENSE_URL,
                    "Calls Skyline's .skyd reader (SkylineAlgorithmsNative), a native library"
+           )
+   )
+   // Skyline's .skyd reader: the Java binding and the Windows and Linux native libraries, built by
+   // pwiz_tools/Shared/SkylineAlgorithmsNative/Publish-SkylineAlgorithmsJar.ps1 in the ProteoWizard
+   // repository and kept in lib (see the repositories block)
+   BuildUtils.addExternalDependency(
+           project,
+           new ExternalDependency(
+                   "org.proteowizard:SkylineAlgorithms:1.0",
+                   "SkylineAlgorithms",
+                   "ProteoWizard",
+                   "https://github.com/ProteoWizard/pwiz/tree/master/pwiz_tools/Shared/SkylineAlgorithmsNative",
+                   ExternalDependency.APACHE_2_LICENSE_NAME,
+                   ExternalDependency.APACHE_2_LICENSE_URL,
+                   "Skyline's .skyd reader, called through JNA"
            )
    )
    BuildUtils.addExternalDependency(

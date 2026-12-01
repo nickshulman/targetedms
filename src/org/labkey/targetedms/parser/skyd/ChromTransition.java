@@ -15,6 +15,7 @@
 package org.labkey.targetedms.parser.skyd;
 
 import org.labkey.targetedms.parser.SignedMz;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
 /**
  * One chromatogram of a group, as Skyline's library reads it from a .skyd file of any version.

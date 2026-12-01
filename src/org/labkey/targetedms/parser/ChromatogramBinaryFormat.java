@@ -16,7 +16,7 @@
 package org.labkey.targetedms.parser;
 
 import org.jetbrains.annotations.Nullable;
-import org.labkey.targetedms.parser.skyd.SkylineAlgorithms;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
 import java.util.List;
 import java.util.stream.Collectors;

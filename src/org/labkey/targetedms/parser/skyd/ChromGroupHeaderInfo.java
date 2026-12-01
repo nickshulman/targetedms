@@ -17,6 +17,7 @@ package org.labkey.targetedms.parser.skyd;
 import org.jetbrains.annotations.Nullable;
 import org.labkey.targetedms.parser.ChromatogramBinaryFormat;
 import org.labkey.targetedms.parser.SignedMz;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
 import java.util.EnumSet;
 
