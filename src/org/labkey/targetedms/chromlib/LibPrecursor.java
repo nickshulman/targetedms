@@ -103,7 +103,11 @@ public class LibPrecursor extends AbstractLibEntity
         {
             setTotalArea(bestChromInfo.getTotalArea() == null ? 0.0 : bestChromInfo.getTotalArea());
             setChromatogram(bestChromInfo.getChromatogramBytes(run));
-            setUncompressedSize(bestChromInfo.getUncompressedSize());
+            Integer uncompressedSize = bestChromInfo.getUncompressedSize();
+            // Rows imported before LabKey stored the size get the value LabKey used to write: times and
+            // intensities only
+            setUncompressedSize(uncompressedSize != null ? uncompressedSize
+                    : Integer.BYTES * bestChromInfo.getNumPoints() * (bestChromInfo.getNumTransitions() + 1));
             setChromatogramFormat(bestChromInfo.getChromatogramFormat());
             setNumTransitions(bestChromInfo.getNumTransitions());
             setNumPoints(bestChromInfo.getNumPoints());

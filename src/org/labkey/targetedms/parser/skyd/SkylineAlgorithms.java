@@ -66,6 +66,8 @@ public final class SkylineAlgorithms
         int skyline_skyd_get_legacy_text_id(Pointer skyd, int index, PointerByReference text, IntByReference isQcTrace, PointerByReference error);
         int skyline_decode_chromatograms(byte[] compressed, int length, int uncompressedSize, int numPoints, int numTransitions,
                                          int flags, int[] sources, PointerByReference chromatograms, PointerByReference error);
+        int skyline_chromatograms_uncompressed_size(int numPoints, int numTransitions, int flags, IntByReference uncompressedSize,
+                                                    PointerByReference error);
         int skyline_chromatograms_get_info(Pointer chromatograms, ChromatogramsInfoStruct info, PointerByReference error);
         int skyline_chromatograms_get(Pointer chromatograms, int index, ChromatogramStruct chromatogram, PointerByReference error);
         void skyline_chromatograms_free(Pointer chromatograms);
@@ -287,6 +289,24 @@ public final class SkylineAlgorithms
      * @param uncompressedSize the size from the group's header, or null when it is not known
      * @param flags the group header's flags; only {@link #GROUP_RAW_CHROMATOGRAMS} matters for times and intensities
      */
+    /**
+     * The uncompressed size of a group's chromatogram data, from the header values that determine it,
+     * for skyd files before format 11, which did not store it. Null for the ChromatogramGroupData format,
+     * whose size the header values do not determine.
+     */
+    @Nullable
+    public static Integer getUncompressedSize(int numPoints, int numTransitions, int flags) throws SkylineAlgorithmsException
+    {
+        IntByReference uncompressedSize = new IntByReference();
+        PointerByReference error = new PointerByReference();
+        if (check(library().skyline_chromatograms_uncompressed_size(numPoints, numTransitions, flags, uncompressedSize, error),
+                error) == STATUS_NO_VALUE)
+        {
+            return null;
+        }
+        return uncompressedSize.getValue();
+    }
+
     public static List<ChromatogramData> decodeChromatograms(byte[] compressed, @Nullable Integer uncompressedSize,
                                                              int numPoints, int numTransitions, int flags) throws SkylineAlgorithmsException
     {
@@ -392,7 +412,7 @@ public final class SkylineAlgorithms
 
         public interface IndexedConsumer<T>
         {
-            void accept(int index, T item);
+            void accept(int index, T item) throws SkylineAlgorithmsException;
         }
 
         /** Gives each group header in turn, copied out in blocks */

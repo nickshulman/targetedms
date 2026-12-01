@@ -42,7 +42,7 @@ public class ChromGroupHeaderInfo
     private final float startTime;
     private final float endTime;
 
-    public ChromGroupHeaderInfo(SkylineAlgorithms.GroupHeaderStruct header)
+    public ChromGroupHeaderInfo(SkylineAlgorithms.GroupHeaderStruct header) throws SkylineAlgorithms.SkylineAlgorithmsException
     {
         textIdIndex = header.text_id_index;
         startTransitionIndex = header.start_transition_index;
@@ -58,7 +58,11 @@ public class ChromGroupHeaderInfo
         numTransitions = header.num_transitions;
         precursor = header.precursor;
         locationPoints = header.location_points;
-        uncompressedSize = header.uncompressed_size;
+        // Files before format 11 do not store it, but their headers determine it
+        Integer size = header.uncompressed_size >= 0 ? Integer.valueOf(header.uncompressed_size)
+                : SkylineAlgorithms.getUncompressedSize(header.num_points, Short.toUnsignedInt(header.num_transitions),
+                        Short.toUnsignedInt(header.flags));
+        uncompressedSize = size == null ? -1 : size;
         // As Skyline does for new headers: a range that is not a range is unknown. Files before format 11
         // have 0 for both.
         boolean knownTimes = header.start_time >= 0 && header.start_time < header.end_time;
@@ -175,7 +179,7 @@ public class ChromGroupHeaderInfo
     }
 
     /**
-     * The size of the data uncompressed; null before skyd format 11, which did not store it.
+     * The size of the data uncompressed; computed for skyd files before format 11, which did not store it.
      */
     @Nullable
     public Integer getUncompressedSize()
