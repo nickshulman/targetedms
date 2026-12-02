@@ -14,106 +14,135 @@
  */
 package org.labkey.targetedms.calculations.quantification;
 
-public class CalibrationCurve {
-    private Double slope;
-    private Double intercept;
-    private Integer pointCount;
-    private Double quadraticCoefficient;
-    private Double rSquared;
-    private String errorMessage;
+import org.proteowizard.skyline.algorithms.RegressionFit;
+import org.proteowizard.skyline.algorithms.RegressionWeighting;
+import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
 
-    public double getSlope() {
-        return slope == null ? 0 : slope;
+/**
+ * A calibration curve fitted by Skyline's own code (SkylineAlgorithms), with how many points it was fitted to,
+ * or why it could not be fitted. Values the curve does not have are 0.
+ */
+public class CalibrationCurve
+{
+    private final org.proteowizard.skyline.algorithms.CalibrationCurve _curve;
+    private final int _pointCount;
+    private final String _errorMessage;
+
+    private CalibrationCurve(org.proteowizard.skyline.algorithms.CalibrationCurve curve, int pointCount, String errorMessage)
+    {
+        _curve = curve;
+        _pointCount = pointCount;
+        _errorMessage = errorMessage;
     }
 
-    public boolean hasSlope() {
-        return slope != null;
+    /**
+     * The fit a document names, among those Panorama stores and draws; NONE for any other, which includes
+     * bilinear and linear in log space until the CalibrationCurve table has their turning point.
+     */
+    public static RegressionFit parseRegressionFit(String name)
+    {
+        RegressionFit fit = RegressionFit.fromName(name);
+        return fit == RegressionFit.LINEAR || fit == RegressionFit.LINEAR_THROUGH_ZERO || fit == RegressionFit.QUADRATIC
+                ? fit : RegressionFit.NONE;
     }
 
-    public void setSlope(Double slope) {
-        this.slope = slope;
+    /** The weighting a document names; NONE for a name SkylineAlgorithms does not know */
+    public static RegressionWeighting parseRegressionWeighting(String name)
+    {
+        RegressionWeighting weighting = RegressionWeighting.fromName(name);
+        return weighting == null ? RegressionWeighting.NONE : weighting;
     }
 
-    public double getIntercept() {
-        return intercept == null ? 0 : intercept;
+    public static CalibrationCurve fit(RegressionFit fit, double[] x, double[] y, double[] weights)
+    {
+        if (fit != RegressionFit.NONE && x.length == 0)
+        {
+            return new CalibrationCurve(null, 0, "Unable to calculate curve, since there are no data points available");
+        }
+        try
+        {
+            org.proteowizard.skyline.algorithms.CalibrationCurve curve = fit.fit(x, y, weights);
+            return new CalibrationCurve(curve, fit == RegressionFit.NONE ? 0 : x.length,
+                    curve == null ? "Unable to calculate curve" : null);
+        }
+        catch (SkylineAlgorithms.SkylineAlgorithmsException e)
+        {
+            return new CalibrationCurve(null, x.length, e.getMessage());
+        }
     }
 
-    public boolean hasIntercept() {
-        return intercept != null;
+    public static CalibrationCurve forNoExternalStandards()
+    {
+        return fit(RegressionFit.NONE, new double[0], new double[0], null);
     }
 
-    public void setIntercept(Double intercept) {
-        this.intercept = intercept;
+    private static double valueOrZero(double value)
+    {
+        return Double.isNaN(value) ? 0 : value;
     }
 
-    public int getPointCount() {
-        return pointCount == null ? 0 : pointCount;
+    public double getSlope()
+    {
+        return _curve == null ? 0 : valueOrZero(_curve.slope());
     }
 
-    public boolean hasPointCount() {
-        return pointCount != null;
+    public double getIntercept()
+    {
+        return _curve == null ? 0 : valueOrZero(_curve.intercept());
     }
 
-    public void setPointCount(Integer pointCount) {
-        this.pointCount = pointCount;
+    public double getQuadraticCoefficient()
+    {
+        return _curve == null ? 0 : valueOrZero(_curve.quadraticCoefficient());
     }
 
-    public double getQuadraticCoefficient() {
-        return quadraticCoefficient == null ? 0 : quadraticCoefficient;
+    public int getPointCount()
+    {
+        return _pointCount;
     }
 
-    public boolean hasQuadraticCoefficient() {
-        return quadraticCoefficient != null;
+    public Double getRSquared()
+    {
+        return _curve == null || Double.isNaN(_curve.rSquared()) ? null : _curve.rSquared();
     }
 
-    public void setQuadraticCoefficient(Double quadraticCoefficient) {
-        this.quadraticCoefficient = quadraticCoefficient;
+    public String getErrorMessage()
+    {
+        return _errorMessage;
     }
 
-    public Double getRSquared() {
-        return rSquared;
-    }
-
-    public void setRSquared(Double rSquared) {
-        this.rSquared = rSquared;
-    }
-
-    public String getErrorMessage() {
-        return errorMessage;
-    }
-
-    public void setErrorMessage(String errorMessage) {
-        this.errorMessage = errorMessage;
-    }
-
+    /** The response for a concentration; NaN when there is no curve */
     public Double getY(double x)
     {
-        if (hasQuadraticCoefficient())
+        if (_curve == null)
         {
-            return x*x*getQuadraticCoefficient() + x*getSlope() + getIntercept();
+            return Double.NaN;
         }
-        return x*getSlope() + getIntercept();
+        try
+        {
+            return _curve.getY(x);
+        }
+        catch (SkylineAlgorithms.SkylineAlgorithmsException e)
+        {
+            return Double.NaN;
+        }
     }
 
+    /** The concentration for a response; NaN where the curve has none */
     public Double getX(double y)
     {
-        if (hasQuadraticCoefficient())
+        if (_curve == null)
         {
-            double discriminant = getSlope()*getSlope()- 4*getQuadraticCoefficient()*(getIntercept() - y);
-            if (discriminant < 0)
-            {
-                return Double.NaN;
-            }
-            double sqrtDiscriminant = Math.sqrt(discriminant);
-            return (-getSlope() + sqrtDiscriminant)/2/getQuadraticCoefficient();
+            return Double.NaN;
         }
-        return (y - getIntercept())/getSlope();
-    }
-
-    public static CalibrationCurve forNoExternalStandards() {
-        CalibrationCurve calibrationCurve = new CalibrationCurve();
-        calibrationCurve.setPointCount(0);
-        calibrationCurve.setSlope(1.0);
-        return calibrationCurve;
+        try
+        {
+            Double x = _curve.getX(y);
+            return x == null ? Double.NaN : x;
+        }
+        catch (SkylineAlgorithms.SkylineAlgorithmsException e)
+        {
+            return Double.NaN;
+        }
     }
 }

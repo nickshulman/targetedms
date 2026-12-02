@@ -62,8 +62,8 @@ import org.labkey.targetedms.SkylinePort.Irt.IrtRegressionCalculator;
 import org.labkey.targetedms.SkylinePort.Irt.RegressionLine;
 import org.labkey.targetedms.SkylinePort.Irt.RetentionTimeProviderImpl;
 import org.labkey.targetedms.calculations.RunQuantifier;
-import org.labkey.targetedms.calculations.quantification.RegressionFit;
 import org.labkey.api.targetedms.model.QCMetricConfiguration;
+import org.labkey.targetedms.calculations.quantification.CalibrationCurve;
 import org.labkey.targetedms.parser.*;
 import org.labkey.targetedms.parser.list.ListData;
 import org.labkey.targetedms.parser.skyaudit.AuditLogException;
@@ -106,6 +106,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static org.labkey.api.util.IntegerUtils.asInteger;
 import static org.labkey.targetedms.TargetedMSManager.getTableInfoTransitionChromInfo;
+import org.proteowizard.skyline.algorithms.RegressionFit;
 
 /**
  * Drives import of the Skyline document, and handles the high-level iteration for inserting
@@ -2729,7 +2730,7 @@ public class SkylineDocImporter
         RegressionFit regressionFit = RegressionFit.NONE;
         if (quantificationSettings != null)
         {
-            regressionFit = RegressionFit.parse(quantificationSettings.getRegressionFit());
+            regressionFit = CalibrationCurve.parseRegressionFit(quantificationSettings.getRegressionFit());
         }
         return regressionFit;
     }

@@ -62,7 +62,7 @@ dependencies
    BuildUtils.addExternalDependency(
            project,
            new ExternalDependency(
-                   "org.proteowizard:SkylineAlgorithms:0.1.0",
+                   "org.proteowizard:SkylineAlgorithms:0.2.0",
                    "SkylineAlgorithms",
                    "ProteoWizard",
                    "https://github.com/ProteoWizard/pwiz/tree/master/pwiz_tools/Shared/SkylineAlgorithmsNative",

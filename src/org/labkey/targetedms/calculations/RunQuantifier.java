@@ -31,8 +31,6 @@ import org.labkey.targetedms.calculations.quantification.GroupComparisonDataSet;
 import org.labkey.targetedms.calculations.quantification.LinearFitResult;
 import org.labkey.targetedms.calculations.quantification.NormalizationMethod;
 import org.labkey.targetedms.calculations.quantification.PValues;
-import org.labkey.targetedms.calculations.quantification.RegressionFit;
-import org.labkey.targetedms.calculations.quantification.RegressionWeighting;
 import org.labkey.targetedms.calculations.quantification.SampleType;
 import org.labkey.targetedms.parser.CalibrationCurveEntity;
 import org.labkey.targetedms.parser.FoldChange;
@@ -58,6 +56,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.proteowizard.skyline.algorithms.RegressionFit;
 
 /**
  * Created by nicksh on 4/13/2016.
@@ -103,7 +102,7 @@ public class RunQuantifier
     public List<CalibrationCurveEntity> calculateCalibrationCurves(QuantificationSettings quantificationSettings, List<GeneralMoleculeChromInfo> modifiedChromInfos,
                                                                    IProgressStatus progressStatus)
     {
-        RegressionFit regressionFit = RegressionFit.parse(quantificationSettings.getRegressionFit());
+        RegressionFit regressionFit = CalibrationCurve.parseRegressionFit(quantificationSettings.getRegressionFit());
         if (RegressionFit.NONE == regressionFit)
         {
             return Collections.emptyList();
@@ -183,9 +182,9 @@ public class RunQuantifier
 
         CalibrationCurveDataSet calibrationCurveDataSet = new CalibrationCurveDataSet();
         calibrationCurveDataSet.setNormalizationMethod(normalizationMethod);
-        calibrationCurveDataSet.setRegressionFit(RegressionFit.parse(quantificationSettings.getRegressionFit()));
+        calibrationCurveDataSet.setRegressionFit(CalibrationCurve.parseRegressionFit(quantificationSettings.getRegressionFit()));
         calibrationCurveDataSet.setRegressionWeighting(
-                RegressionWeighting.parse(quantificationSettings.getRegressionWeighting()));
+                CalibrationCurve.parseRegressionWeighting(quantificationSettings.getRegressionWeighting()));
         GeneralMoleculeResultDataSet<?, ?, ?> generalMoleculeResultDataSet
                 = new GeneralMoleculeResultDataSet<>(_user, _container, _replicateDataSet, generalMolecule);
         Collection<GeneralMoleculeChromInfo> moleculeChromInfos

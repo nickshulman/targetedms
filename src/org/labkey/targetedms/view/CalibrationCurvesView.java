@@ -28,13 +28,14 @@ import org.labkey.api.view.ViewContext;
 import org.labkey.targetedms.TargetedMSController;
 import org.labkey.targetedms.TargetedMSManager;
 import org.labkey.targetedms.TargetedMSSchema;
-import org.labkey.targetedms.calculations.quantification.RegressionFit;
+import org.labkey.targetedms.calculations.quantification.CalibrationCurve;
 import org.labkey.targetedms.parser.QuantificationSettings;
 import org.labkey.targetedms.query.CalibrationCurveTable;
 import org.labkey.targetedms.query.ReplicateManager;
 
 import java.util.Collection;
 import java.util.Set;
+import org.proteowizard.skyline.algorithms.RegressionFit;
 
 /**
  * Shows a list of calibration curves.  Users can click on the details to see the {@link CalibrationCurveChart}.
@@ -94,7 +95,7 @@ public class CalibrationCurvesView extends QuantificationView
         Collection<QuantificationSettings> quantSettingsList = getQuantificationSettings(runDetailsForm.getId());
         if (quantSettingsList.stream().noneMatch(setting ->
         {
-            RegressionFit regressionFit = RegressionFit.parse(setting.getRegressionFit());
+            RegressionFit regressionFit = CalibrationCurve.parseRegressionFit(setting.getRegressionFit());
             return null != regressionFit && !RegressionFit.NONE.equals(regressionFit);
         }))
         {

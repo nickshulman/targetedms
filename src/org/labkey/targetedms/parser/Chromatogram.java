@@ -14,32 +14,26 @@
  */
 package org.labkey.targetedms.parser;
 
-import com.google.common.primitives.Floats;
-
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 
 /**
- * Chromatogram data associated with a ChromGroupHeaderInfo.
+ * The chromatograms of a group on one set of times, as Skyline interpolates chromatograms whose points
+ * have their own times (SkylineAlgorithms' StoredChromatograms.decodeInterpolated).
  */
 public class Chromatogram
 {
-    protected List<TimeIntensities> _transitionTimeIntensities;
+    private final List<org.proteowizard.skyline.algorithms.Chromatogram> _chromatograms;
     private final SourceStatus _status;
-    private float[] _mergedTimes;
-    private TimeIntensities[] _mergedTimeIntensities;
 
-    public Chromatogram(List<TimeIntensities> transitionTimeIntensities, SourceStatus status)
+    public Chromatogram(List<org.proteowizard.skyline.algorithms.Chromatogram> chromatograms, SourceStatus status)
     {
-        _transitionTimeIntensities = transitionTimeIntensities;
+        _chromatograms = chromatograms;
         _status = status;
     }
 
     public int getTransitionsCount()
     {
-        return getTransitionTimeIntensities().size();
+        return _chromatograms.size();
     }
 
     public enum SourceStatus
@@ -69,69 +63,15 @@ public class Chromatogram
         return _status;
     }
 
-    /**
-     * Returns a set of times which can be shared by all of the transitions in this chromatogram group.
-     * If the transitions have different times than each other, then returns the union of all
-     * possible time values.
-     */
+    /** The times every chromatogram of the group shares */
     public float[] getTimes()
     {
-        if (_mergedTimes == null) {
-            if (allSameTimes()) {
-                _mergedTimes = getTransitionTimeIntensities().getFirst().getTimes();
-            } else {
-                _mergedTimes = getAllTimesMerged();
-            }
-        }
-        return _mergedTimes;
+        return _chromatograms.isEmpty() ? new float[0] : _chromatograms.getFirst().times();
     }
 
+    /** A chromatogram's intensities at {@link #getTimes()} */
     public float[] getIntensities(int index)
     {
-        if (_mergedTimeIntensities == null) {
-            _mergedTimeIntensities = new TimeIntensities[getTransitionTimeIntensities().size()];
-        }
-        TimeIntensities timeIntensities = _mergedTimeIntensities[index];
-        if (timeIntensities == null) {
-            _mergedTimeIntensities[index] = timeIntensities = getTransitionTimeIntensities().get(index).interpolate(getTimes());
-        }
-        return timeIntensities.getIntensities();
-    }
-
-    public List<TimeIntensities> getTransitionTimeIntensities()
-    {
-        return Collections.unmodifiableList(_transitionTimeIntensities);
-    }
-
-    /**
-     * Returns true if all of the transition time intensities have exactly the same set of times.
-     */
-    public boolean allSameTimes()
-    {
-        float[] firstTimes = null;
-        for (TimeIntensities timeIntensities : _transitionTimeIntensities) {
-            if (firstTimes == null) {
-                firstTimes = timeIntensities.getTimes();
-            }
-            if (firstTimes == timeIntensities.getTimes()) {
-                continue;
-            }
-            if (!Arrays.equals(firstTimes, timeIntensities.getTimes())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private float[] getAllTimesMerged() {
-        HashSet<Float> allTimes = new HashSet<>();
-        for (TimeIntensities timeIntensities : _transitionTimeIntensities) {
-            for (float time : timeIntensities.getTimes()) {
-                allTimes.add(time);
-            }
-        }
-        float[] times = Floats.toArray(allTimes);
-        Arrays.sort(times);
-        return times;
+        return _chromatograms.get(index).intensities();
     }
 }

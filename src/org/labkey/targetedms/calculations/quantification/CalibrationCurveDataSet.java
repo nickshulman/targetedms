@@ -14,7 +14,8 @@
  */
 package org.labkey.targetedms.calculations.quantification;
 
-import org.apache.commons.math3.fitting.WeightedObservedPoint;
+import org.proteowizard.skyline.algorithms.RegressionFit;
+import org.proteowizard.skyline.algorithms.RegressionWeighting;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,7 +61,8 @@ public class CalibrationCurveDataSet {
             return CalibrationCurve.forNoExternalStandards();
         }
 
-        List<WeightedObservedPoint> weightedObservedPoints = new ArrayList<>();
+        List<Double> xValues = new ArrayList<>();
+        List<Double> yValues = new ArrayList<>();
         TransitionKeys featuresToQuantifyOn = getFeaturesToQuantifyOn(label);
         for (Replicate replicate : replicates) {
             if (replicate.getSampleType() != SampleType.standard) {
@@ -77,13 +79,12 @@ public class CalibrationCurveDataSet {
             if (y == null) {
                 continue;
             }
-            weightedObservedPoints.add(getWeightedPoint(x, y));
+            xValues.add(x);
+            yValues.add(y);
         }
-        return regressionFit.fit(weightedObservedPoints);
-    }
-
-    public WeightedObservedPoint getWeightedPoint(double x, double y) {
-        return new WeightedObservedPoint(getRegressionWeighting().getWeighting(x, y), x, y);
+        double[] x = xValues.stream().mapToDouble(Double::doubleValue).toArray();
+        double[] y = yValues.stream().mapToDouble(Double::doubleValue).toArray();
+        return CalibrationCurve.fit(regressionFit, x, y, regressionWeighting.getWeights(x));
     }
 
     public TransitionKeys getFeaturesToQuantifyOn(String label) {

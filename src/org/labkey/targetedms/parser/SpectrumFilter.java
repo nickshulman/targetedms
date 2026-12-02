@@ -21,6 +21,7 @@ import org.junit.Test;
 import org.labkey.api.util.XmlBeansUtil;
 import org.labkey.targetedms.parser.proto.ChromatogramGroupDataOuterClass;
 import org.labkey.targetedms.parser.proto.ChromatogramGroupDataOuterClass.ChromatogramGroupIdsProto.FilterOperation;
+import org.proteowizard.skyline.algorithms.SpectrumFilterPredicate;
 
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
@@ -68,6 +69,14 @@ public class SpectrumFilter
     public SpectrumFilter(List<FilterClause> filterClauses)
     {
         _filterClauses = filterClauses;
+    }
+
+    /** The spectrum filter of a chromatogram group in a .skyd file; null for none */
+    public static SpectrumFilter fromSkyd(List<List<SpectrumFilterPredicate>> clauses)
+    {
+        return fromFilterClauses(clauses.stream()
+                .map(clause -> new FilterClause(clause.stream().map(FilterPredicate::fromSkyd).toList()))
+                .toList()).orElse(null);
     }
 
     public static SpectrumFilter fromProtocolMessage(ChromatogramGroupDataOuterClass.ChromatogramGroupIdsProto protocolMessage)
@@ -201,6 +210,13 @@ public class SpectrumFilter
             _column = column;
             _operation = operation;
             _operand = "".equals(operand) ? null : operand;
+        }
+
+        static FilterPredicate fromSkyd(SpectrumFilterPredicate predicate)
+        {
+            // Like fromProtocolMessage, which has no name for "has any value": Skyline's name is ""
+            String operation = predicate.operation().isEmpty() ? null : predicate.operation();
+            return new FilterPredicate(predicate.propertyPath(), operation, predicate.operand());
         }
 
         public String getColumn()

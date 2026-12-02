@@ -19,8 +19,10 @@ package org.labkey.targetedms.parser;
 import org.apache.commons.lang3.StringUtils;
 import org.labkey.targetedms.TargetedMSSchema;
 import org.labkey.targetedms.query.MoleculePrecursorManager;
+import org.proteowizard.skyline.algorithms.ChromatogramTarget;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * User: vsharma
@@ -153,29 +155,31 @@ public class Molecule extends GeneralMolecule<MoleculeTransition, MoleculePrecur
     }
 
     @Override
-    public boolean targetMatches(Target target)
+    public boolean targetMatches(ChromatogramTarget target)
     {
-        if (target.getName() != null)
+        if (target.name() != null)
         {
             String name = getCustomIonName();
             if (name == null)
             {
                 name = "";
             }
-            if (!name.equals(target.getName()))
+            if (!name.equals(target.name()))
             {
                 return false;
             }
         }
-        if (StringUtils.isEmpty(target.getFormula()))
+        if (StringUtils.isEmpty(target.formula()))
         {
+            // Skyline writes masses to 9 decimal places
             String expectedText = String.format("%.9f/%.9f", getMassMonoisotopic(), getMassAverage());
-            String actualText = String.format("%.9f/%.9f", target.getMonoMass(), target.getAverageMass());
+            String actualText = String.format("%.9f/%.9f", Objects.requireNonNullElse(target.monoMass(), 0.0),
+                    Objects.requireNonNullElse(target.averageMass(), 0.0));
             return expectedText.equals(actualText);
         }
         else
         {
-            return target.getFormula().equals(getIonFormula());
+            return target.formula().equals(getIonFormula());
         }
     }
 

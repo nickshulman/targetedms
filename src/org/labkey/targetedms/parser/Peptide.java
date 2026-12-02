@@ -19,6 +19,7 @@ package org.labkey.targetedms.parser;
 import org.labkey.api.util.Pair;
 import org.labkey.targetedms.TargetedMSSchema;
 import org.labkey.targetedms.query.PrecursorManager;
+import org.proteowizard.skyline.algorithms.ChromatogramTarget;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -202,9 +203,9 @@ public class Peptide extends GeneralMolecule<Transition, Precursor>
     }
 
     @Override
-    public boolean targetMatches(Target target)
+    public boolean targetMatches(ChromatogramTarget target)
     {
-        return modifiedSequencesMatch(getPeptideModifiedSequence(), target.getModifiedPeptideSequence());
+        return modifiedSequencesMatch(getPeptideModifiedSequence(), target.modifiedPeptideSequence());
     }
 
     public static class Modification extends SkylineEntity

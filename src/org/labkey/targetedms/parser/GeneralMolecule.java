@@ -16,6 +16,7 @@
 package org.labkey.targetedms.parser;
 
 import org.labkey.targetedms.TargetedMSSchema;
+import org.proteowizard.skyline.algorithms.ChromatogramTarget;
 
 import java.util.List;
 
@@ -120,7 +121,8 @@ public abstract class GeneralMolecule<TransitionType extends GeneralTransition, 
 
     public abstract boolean textIdMatches(String textId);
 
-    public abstract boolean targetMatches(Target target);
+    /** Whether chromatograms extracted for a target in a .skyd file are this molecule's */
+    public abstract boolean targetMatches(ChromatogramTarget target);
 
     public String getNormalizationMethod()
     {

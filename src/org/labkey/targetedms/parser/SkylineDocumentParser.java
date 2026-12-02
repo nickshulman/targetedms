@@ -43,7 +43,9 @@ import org.labkey.targetedms.parser.GeneralTransition.IonType;
 import org.labkey.targetedms.parser.list.ListColumn;
 import org.labkey.targetedms.parser.list.ListData;
 import org.labkey.targetedms.parser.proto.SkylineDocument;
-import org.labkey.targetedms.parser.skyd.ChromGroupHeaderInfo;
+import org.proteowizard.skyline.algorithms.ChromatogramGroup;
+import org.proteowizard.skyline.algorithms.ChromatogramGroupId;
+import org.proteowizard.skyline.algorithms.SkydDataFile;
 
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
@@ -1885,7 +1887,7 @@ public class SkylineDocumentParser implements AutoCloseable
         }
         moleculePrecursor.setSpectrumFilter(SpectrumFilter.fromFilterClauses(spectrumFilterClauses)
                 .map(SpectrumFilter::toByteArray).orElse(null));
-        List<ChromGroupHeaderInfo> chromatograms = tryLoadChromatogram(moleculeTransitionList, molecule, moleculePrecursor, _matchTolerance);
+        List<ChromatogramGroup> chromatograms = tryLoadChromatogram(moleculeTransitionList, molecule, moleculePrecursor, _matchTolerance);
         populateChromInfoChromatograms(moleculePrecursor, chromatograms);
 
         _precursorCount++;
@@ -2105,7 +2107,7 @@ public class SkylineDocumentParser implements AutoCloseable
             addMissingBooleanAnnotation(annotations, missingAnotName, new PrecursorAnnotation());
         }
 
-        List<ChromGroupHeaderInfo> chromatograms = tryLoadChromatogram(transitionList, peptide, precursor, _matchTolerance);
+        List<ChromatogramGroup> chromatograms = tryLoadChromatogram(transitionList, peptide, precursor, _matchTolerance);
         populateChromInfoChromatograms(precursor, chromatograms);
 
         _precursorCount++;
@@ -2261,12 +2263,12 @@ public class SkylineDocumentParser implements AutoCloseable
         return oldModMassPattern.matcher(modifiedSequence).replaceAll("$1.0]");
     }
 
-    private void populateChromInfoChromatograms(GeneralPrecursor<?> precursor, List<ChromGroupHeaderInfo> chromatograms) throws IOException
+    private void populateChromInfoChromatograms(GeneralPrecursor<?> precursor, List<ChromatogramGroup> chromatograms) throws IOException
     {
-        Map<String, ChromGroupHeaderInfo> filePathChromatogramMap = new HashMap<>();
-        for(ChromGroupHeaderInfo chromatogram : chromatograms)
+        Map<SkydDataFile, ChromatogramGroup> filePathChromatogramMap = new HashMap<>();
+        for(ChromatogramGroup chromatogram : chromatograms)
         {
-            filePathChromatogramMap.put(_binaryParser.getFilePath(chromatogram), chromatogram);
+            filePathChromatogramMap.put(chromatogram.dataFile(), chromatogram);
         }
 
         Map<String, PrecursorChromInfo> pciBySkylineSampleFileId = new HashMap<>();
@@ -2275,22 +2277,21 @@ public class SkylineDocumentParser implements AutoCloseable
         {
             PrecursorChromInfo chromInfo = i.next();
             String filePath = _sampleFileIdToFilePathMap.get(chromInfo.getSkylineSampleFileId());
-            ChromGroupHeaderInfo chromatogram = getChromGroupHeaderInfoForFile(filePathChromatogramMap, i, filePath);
+            ChromatogramGroup chromatogram = getChromatogramGroupForFile(filePathChromatogramMap, i, filePath);
             pciBySkylineSampleFileId.put(chromInfo.getSkylineSampleFileId(), chromInfo);
             if (chromatogram != null)
             {
                 // Do not load the chromatogram bytes here since we will read them from the skyd file on-demand.
-                chromInfo.setChromatogramFormat(chromatogram.getChromatogramBinaryFormat().ordinal());
-                chromInfo.setChromatogramOffset(chromatogram.getLocationPoints());
-                chromInfo.setChromatogramLength(chromatogram.getCompressedSize());
+                chromInfo.setChromatogramFormat(ChromatogramBinaryFormat.of(chromatogram).ordinal());
+                chromInfo.setChromatogramOffset(chromatogram.storedChromatograms().offset());
+                chromInfo.setChromatogramLength(chromatogram.storedChromatograms().compressedSize());
 
-                chromInfo.setNumPoints(chromatogram.getNumPoints());
-                chromInfo.setNumTransitions(chromatogram.getNumTransitions());
-                chromInfo.setUncompressedSize(chromatogram.getUncompressedSize());
+                chromInfo.setNumPoints(chromatogram.storedChromatograms().numPoints());
+                chromInfo.setNumTransitions(chromatogram.storedChromatograms().numTransitions());
+                chromInfo.setUncompressedSize(chromatogram.storedChromatograms().uncompressedSize());
             }
         }
 
-        Map<ChromGroupHeaderInfo, SignedMz[]> cachedTransitions = new HashMap<>();
         List<? extends GeneralTransition> transitionsList = precursor.getTransitionsList();
         for (GeneralTransition transition: transitionsList)
         {
@@ -2298,20 +2299,9 @@ public class SkylineDocumentParser implements AutoCloseable
             {
                 TransitionChromInfo transChromInfo = iter.next();
                 String filePath = _sampleFileIdToFilePathMap.get(transChromInfo.getSkylineSampleFileId());
-                ChromGroupHeaderInfo c = getChromGroupHeaderInfoForFile(filePathChromatogramMap, iter, filePath);
+                ChromatogramGroup c = getChromatogramGroupForFile(filePathChromatogramMap, iter, filePath);
                 if (c != null)
                 {
-                    int matchIndex = -1;
-                    // Figure out which index into the list of transitions we're inserting.
-                    double deltaNearestMz = Double.MAX_VALUE;
-                    SignedMz[] transitions = cachedTransitions.get(c);
-                    if (transitions == null)
-                    {
-                        transitions = Arrays.stream(_binaryParser.getTransitions(c))
-                                .map(t->t.getProduct(c))
-                                .toArray(SignedMz[]::new);
-                        cachedTransitions.put(c, transitions);
-                    }
                     double transitionMz = transition.getMz();
                     if (transChromInfo.isOptimizationPeak())
                     {
@@ -2319,18 +2309,7 @@ public class SkylineDocumentParser implements AutoCloseable
                         // The product m/z value is incremented slightly for each value as first described by Sherwood et al., 2009
                         transitionMz += OPTIMIZE_SHIFT_SIZE * transChromInfo.getOptimizationStep();
                     }
-                    for (int i = 0; i < transitions.length; i++)
-                    {
-                        double deltaMz = Math.abs(transitionMz - transitions[i].getMz());
-
-                        if (deltaMz < _transitionSettings.getInstrumentSettings().getMzMatchTolerance() &&
-                            deltaMz < deltaNearestMz)
-                        {
-                            // If there are multiple matches within the given mz match tolerance return the closest match.
-                            matchIndex = i;
-                            deltaNearestMz = deltaMz;
-                        }
-                    }
+                    int matchIndex = c.findTransition(transitionMz, _transitionSettings.getInstrumentSettings().getMzMatchTolerance());
                     if (matchIndex == -1)
                     {
                         incrementMissingChromatograms(filePath,
@@ -2359,34 +2338,11 @@ public class SkylineDocumentParser implements AutoCloseable
     }
 
     @Nullable
-    private ChromGroupHeaderInfo getChromGroupHeaderInfoForFile(Map<String, ChromGroupHeaderInfo> filePathChromatogramMap, Iterator<?> i, String filePath)
+    private ChromatogramGroup getChromatogramGroupForFile(Map<SkydDataFile, ChromatogramGroup> filePathChromatogramMap, Iterator<?> i, String filePath)
     {
-        ChromGroupHeaderInfo chromatogram = filePathChromatogramMap.get(filePath);
-
-        // Issue 40959 - Try stripping off the URI parameters if we don't have a match
-        if (chromatogram == null)
-        {
-            int queryParamIdx = filePath.lastIndexOf('?');
-            if (queryParamIdx != -1)
-            {
-                filePath = filePath.substring(0, queryParamIdx);
-                chromatogram = filePathChromatogramMap.get(filePath);
-            }
-        }
-
-        // Issue 40959 - If we still don't have a match, strip off values from the map for more possible matches
-        if (chromatogram == null)
-        {
-            for (Map.Entry<String, ChromGroupHeaderInfo> entry : filePathChromatogramMap.entrySet())
-            {
-                if (entry.getKey().startsWith(filePath + "?"))
-                {
-                    chromatogram = entry.getValue();
-                    break;
-                }
-            }
-        }
-
+        // Issue 40959: the document's path and the .skyd file's may differ in their settings after "?"
+        SkydDataFile dataFile = _binaryParser.findDataFile(filePath);
+        ChromatogramGroup chromatogram = dataFile == null ? null : filePathChromatogramMap.get(dataFile);
         if (chromatogram == null)
         {
             incrementMissingChromatograms(filePath, "Unable to find at least one chromatogram for file path " + filePath);
@@ -3094,60 +3050,28 @@ public class SkylineDocumentParser implements AutoCloseable
                 };
     }
 
-    private int findEntry(SignedMz precursorMz, double tolerance, ChromGroupHeaderInfo[] chromatograms, int left, int right)
-    {
-        // Binary search for the right precursorMz
-        if (left > right)
-            return -1;
-        int mid = (left + right) / 2;
-        int compare = compareMz(precursorMz, chromatograms[mid].getPrecursor(), tolerance);
-        if (compare < 0)
-            return findEntry(precursorMz, tolerance, chromatograms, left, mid - 1);
-        if (compare > 0)
-            return findEntry(precursorMz, tolerance, chromatograms, mid + 1, right);
-
-        // Scan backward until the first matching element is found.
-        while (mid > 0 && matchMz(precursorMz, chromatograms[mid - 1].getPrecursor(), tolerance))
-            mid--;
-
-        return mid;
-    }
-
-    private static boolean matchMz(SignedMz mz1, SignedMz mz2, double tolerance)
-    {
-        return compareMz(mz1, mz2, tolerance) == 0;
-    }
-
-    private static int compareMz(SignedMz precursorMz1, SignedMz precursorMz2, double tolerance)
-    {
-        return precursorMz1.compareTolerant(precursorMz2, tolerance);
-    }
-
     public List<SampleFileChromInfo> getSampleFileChromInfos(Map<String, SampleFile> pathToSampleFile)
     {
         List<SampleFileChromInfo> result = new ArrayList<>();
-        if (_binaryParser == null)
+        if (_binaryParser == null || _binaryParser.getChromatograms() == null)
         {
             return Collections.emptyList();
         }
-        for (ChromGroupHeaderInfo chromatogram : _binaryParser.getChromatograms())
-        {
-            // Sample-scoped chromatograms have a magic precursor MZ value
-            if (chromatogram.getPrecursorMz() == 0.0)
+        // Issue 40959: the document's paths and the .skyd file's may differ in their settings after "?"
+        Map<SkydDataFile, SampleFile> dataFileToSampleFile = new HashMap<>();
+        pathToSampleFile.forEach((path, sampleFile) -> {
+            SkydDataFile dataFile = _binaryParser.findDataFile(path);
+            if (dataFile != null)
             {
-                String path = _binaryParser.getFilePath(chromatogram);
-                SampleFile sampleFile = pathToSampleFile.get(path);
-
-                // Issue 40959 - Try stripping off the URI parameters if we don't have a match
-                if (sampleFile == null)
-                {
-                    int queryParamIdx = path.lastIndexOf('?');
-                    if (queryParamIdx != -1)
-                    {
-                        sampleFile = pathToSampleFile.get(path.substring(0, queryParamIdx));
-                    }
-                }
-
+                dataFileToSampleFile.put(dataFile, sampleFile);
+            }
+        });
+        for (ChromatogramGroup chromatogram : _binaryParser.getChromatograms())
+        {
+            if (chromatogram.isWholeFile())
+            {
+                String path = chromatogram.dataFile().filePath();
+                SampleFile sampleFile = dataFileToSampleFile.get(chromatogram.dataFile());
                 if (sampleFile == null)
                 {
                     incrementMissingChromatograms(path, "Unable to resolve " + path + " to SampleFile, will not import its sample-scoped chromatogram");
@@ -3156,19 +3080,18 @@ public class SkylineDocumentParser implements AutoCloseable
                 {
                     SampleFileChromInfo info = new SampleFileChromInfo(_container);
                     info.setSampleFileId(sampleFile.getId());
-                    info.setStartTime(chromatogram.getStartTime());
-                    info.setEndTime(chromatogram.getEndTime());
-                    ChromatogramGroupId chromatogramGroupId = _binaryParser.getTextId(chromatogram);
-                    if (chromatogramGroupId != null)
+                    info.setStartTime(chromatogram.startTime());
+                    info.setEndTime(chromatogram.endTime());
+                    if (chromatogram.id() != null)
                     {
-                        info.setTextId(chromatogramGroupId.getQcTraceName());
+                        info.setTextId(chromatogram.id().qcTraceName());
                     }
-                    info.setChromatogramFormat(chromatogram.getChromatogramBinaryFormat().ordinal());
-                    info.setChromatogramOffset(chromatogram.getLocationPoints());
-                    info.setChromatogramLength(chromatogram.getCompressedSize());
-                    info.setNumPoints(chromatogram.getNumPoints());
-                    info.setUncompressedSize(chromatogram.getUncompressedSize());
-                    info.setFlags(Short.toUnsignedInt(chromatogram.getFlagBits()));
+                    info.setChromatogramFormat(ChromatogramBinaryFormat.of(chromatogram).ordinal());
+                    info.setChromatogramOffset(chromatogram.storedChromatograms().offset());
+                    info.setChromatogramLength(chromatogram.storedChromatograms().compressedSize());
+                    info.setNumPoints(chromatogram.storedChromatograms().numPoints());
+                    info.setUncompressedSize(chromatogram.storedChromatograms().uncompressedSize());
+                    info.setFlags(SampleFileChromInfo.toStoredFlags(chromatogram));
 
                     result.add(info);
                 }
@@ -3177,90 +3100,75 @@ public class SkylineDocumentParser implements AutoCloseable
         return result;
     }
 
-    private List<ChromGroupHeaderInfo> tryLoadChromatogram(
+    private List<ChromatogramGroup> tryLoadChromatogram(
             List<? extends GeneralTransition> transitions,
             GeneralMolecule<?, ?> molecule,
             GeneralPrecursor<?> precursor,
             double tolerance)
     {
-        if (_binaryParser != null && _binaryParser.getChromatograms() != null)
+        if (_binaryParser == null)
         {
-            // ChromatogramCache.TryLoadChromInfo() in Skyline code:
-            // Filter the list of chromatograms based on our precursor mZ
-            ChromGroupHeaderInfo[] chromHeaders = _binaryParser.getChromatograms();
-            int i = findEntry(precursor.getSignedMz(), tolerance, chromHeaders, 0, chromHeaders.length - 1);
-            if (i == -1)
+            return Collections.emptyList();
+        }
+        // ChromatogramCache.TryLoadChromInfo() in Skyline code
+        Double explicitRT = molecule.getExplicitRetentionTime();
+        List<ChromatogramGroup> result = new ArrayList<>();
+        for (ChromatogramGroup chrom : _binaryParser.findChromatograms(precursor.getSignedMz(), tolerance))
+        {
+            // If explicit retention time info is available, use that to discard obvious mismatches
+            if (explicitRT != null && chrom.excludesTime(explicitRT))
             {
-                return Collections.emptyList();
+                continue;
             }
 
-            Double explicitRT = molecule.getExplicitRetentionTime();
-
-            List<ChromGroupHeaderInfo> result = new ArrayList<>();
-
-            // Add entries to a list until they no longer match
-            while (i < chromHeaders.length &&
-                    matchMz(precursor.getSignedMz(), chromHeaders[i].getPrecursor(), tolerance))
+            // If the file says what the chromatograms were extracted for, they must be for this precursor
+            ChromatogramGroupId chromId = chrom.id();
+            if (chromId != null)
             {
-                ChromGroupHeaderInfo chrom = chromHeaders[i++];
-                // If explicit retention time info is available, use that to discard obvious mismatches
-                if (explicitRT != null && chrom.excludesTime(explicitRT))
+                if (!molecule.targetMatches(chromId.target()))
                 {
                     continue;
                 }
-
-                // Sequence matching for extracted chromatogram data added in v1.5
-                ChromatogramGroupId chromTextId = _binaryParser.getTextId(chrom);
-                if (chromTextId != null)
+                try
                 {
-                    // If we match based on textId, consider it a chromatogram worth storing
-                    if (!molecule.targetMatches(chromTextId.getTarget()))
+                    SpectrumFilter spectrumFilter = SpectrumFilter.fromByteArray(precursor.getSpectrumFilter());
+                    if (!Objects.equals(spectrumFilter, SpectrumFilter.fromSkyd(chromId.spectrumFilter())))
                     {
-                        continue;
-                    }
-                    try
-                    {
-                        SpectrumFilter spectrumFilter = SpectrumFilter.fromByteArray(precursor.getSpectrumFilter());
-                        if (!Objects.equals(spectrumFilter, chromTextId.getSpectrumFilter()))
-                        {
-                            continue;
-                        }
-                    }
-                    catch (InvalidProtocolBufferException e)
-                    {
-                        _log.warn("Error parsing spectrum filter", e);
                         continue;
                     }
                 }
-                result.add(chrom);
+                catch (InvalidProtocolBufferException e)
+                {
+                    _log.warn("Error parsing spectrum filter", e);
+                    continue;
+                }
             }
-            return findChromatogramsWithMostTransitions(precursor.getMz(), transitions, result);
+            result.add(chrom);
         }
-
-        return Collections.emptyList();
+        return findChromatogramsWithMostTransitions(precursor.getMz(), transitions, result);
     }
 
 
     /**
-     * Within each replicate, if there is more than one ChromGroupHeaderInfo, find the header infos with the most matching
+     * Within each replicate, if there is more than one ChromatogramGroup, find the header infos with the most matching
      * transitions, and, if there are multiple headers with the same number of matching transitions, then find the ones
      * that have the closest match to the precursor m/z.
      */
-    private List<ChromGroupHeaderInfo> findChromatogramsWithMostTransitions(
-            double precursorMz, List<? extends GeneralTransition> transitions, List<ChromGroupHeaderInfo> headerInfos)
+    private List<ChromatogramGroup> findChromatogramsWithMostTransitions(
+            double precursorMz, List<? extends GeneralTransition> transitions, List<ChromatogramGroup> headerInfos)
     {
-        Map<String, List<ChromGroupHeaderInfo>> byFile = headerInfos.stream()
-                .collect(Collectors.groupingBy(headerInfo -> _binaryParser.getFilePath(headerInfo)));
+        Map<String, List<ChromatogramGroup>> byFile = headerInfos.stream()
+                .collect(Collectors.groupingBy(headerInfo -> headerInfo.dataFile().filePath()));
 
-        List<ChromGroupHeaderInfo> result = new ArrayList<>();
+        List<ChromatogramGroup> result = new ArrayList<>();
 
         for (SkylineReplicate skylineReplicate : _replicateList)
         {
-            List<ChromGroupHeaderInfo> candidates = new ArrayList<>();
+            List<ChromatogramGroup> candidates = new ArrayList<>();
 
             for (SampleFile sampleFile : skylineReplicate.getSampleFileList())
             {
-                List<ChromGroupHeaderInfo> listInFile = byFile.get(sampleFile.getFilePath());
+                List<ChromatogramGroup> listInFile = byFile.get(sampleFile.getFilePath());
                 if (listInFile != null)
                 {
                     candidates.addAll(listInFile);
@@ -3277,11 +3185,14 @@ public class SkylineDocumentParser implements AutoCloseable
             int maxTransitionCount = 0;
             for (int i = 0; i < candidates.size(); i++)
             {
-                int transitionCount = _binaryParser.countTransitionMatches(candidates.get(i), transitions, _matchTolerance);
+                ChromatogramGroup candidate = candidates.get(i);
+                int transitionCount = (int) transitions.stream()
+                        .filter(transition -> candidate.findTransition(Math.abs(transition.getMz()), _matchTolerance) >= 0)
+                        .count();
                 transitionCounts[i] = transitionCount;
                 maxTransitionCount = Math.max(transitionCount, maxTransitionCount);
             }
-            List<ChromGroupHeaderInfo> candidatesWithMostTransitions = new ArrayList<>();
+            List<ChromatogramGroup> candidatesWithMostTransitions = new ArrayList<>();
             for (int i = 0; i < candidates.size(); i++)
             {
                 if (transitionCounts[i] == maxTransitionCount)
@@ -3298,11 +3209,11 @@ public class SkylineDocumentParser implements AutoCloseable
             // If multiple chromGroups tied for the number of matching transitions, then break the tie using
             // precursor m/z distance
             double minMzDelta = candidatesWithMostTransitions.stream()
-                    .mapToDouble(headerInfo -> Math.abs(precursorMz - headerInfo.getPrecursorMz()))
+                    .mapToDouble(headerInfo -> Math.abs(precursorMz - headerInfo.precursorMz()))
                     .min().getAsDouble();
-            for (ChromGroupHeaderInfo headerInfo : candidatesWithMostTransitions)
+            for (ChromatogramGroup headerInfo : candidatesWithMostTransitions)
             {
-                if (Math.abs(precursorMz - headerInfo.getPrecursorMz()) == minMzDelta)
+                if (Math.abs(precursorMz - headerInfo.precursorMz()) == minMzDelta)
                 {
                     result.add(headerInfo);
                 }

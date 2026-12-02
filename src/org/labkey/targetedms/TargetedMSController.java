@@ -278,7 +278,7 @@ import org.labkey.targetedms.view.TargetedMsRunListView;
 import org.labkey.targetedms.view.spectrum.LibrarySpectrumMatch;
 import org.labkey.targetedms.view.spectrum.LibrarySpectrumMatchGetter;
 import org.labkey.targetedms.view.spectrum.PeptideSpectrumView;
-import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
+import org.proteowizard.skyline.algorithms.SkydFile;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
@@ -4263,7 +4263,7 @@ public class TargetedMSController extends SpringActionController
         {
             ApiSimpleResponse response = new ApiSimpleResponse();
             response.put("SKY_version", SkylineDocumentParser.MAX_SUPPORTED_VERSION);
-            response.put("SKYD_version", SkylineAlgorithms.getNewestReadableSkydVersion());
+            response.put("SKYD_version", SkydFile.getNewestReadableVersion());
             return response;
         }
     }

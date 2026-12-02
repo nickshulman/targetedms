@@ -16,50 +16,38 @@
 package org.labkey.targetedms.parser;
 
 import org.jetbrains.annotations.Nullable;
+import org.proteowizard.skyline.algorithms.ChromatogramGroup;
 import org.proteowizard.skyline.algorithms.SkylineAlgorithms;
-
-import java.util.List;
-import java.util.stream.Collectors;
+import org.proteowizard.skyline.algorithms.StoredChromatograms;
 
 /**
- * The set of binary formats for the chromatogram data in a skyd file.
- * The ordinal values of these items are persisted in the
- * {@link PrecursorChromInfo#getChromatogramFormat()}.
- * Skyline's library ({@link SkylineAlgorithms}) decodes both.
+ * Whether the chromatograms of a group share one set of times, as LabKey stores it: the ordinal
+ * values of these items are persisted in {@link PrecursorChromInfo#getChromatogramFormat()}.
+ * Skyline's library decodes both.
  */
 public enum ChromatogramBinaryFormat
 {
-    /**
-     * Format that was exclusively used prior to skyd file format 12. All of the transitions in a ChromGroupHeader
-     * info share one set of times.
-     */
-    Arrays(0),
-    /**
-     * Format which is sometimes used in skyd file format 12 and later when the transitions in a ChromGroupHeaderInfo
-     * have separate sets of times. The binary format is a Google Protocol Buffer.
-     */
-    ChromatogramGroupData(SkylineAlgorithms.GROUP_RAW_CHROMATOGRAMS);
+    /** All of the chromatograms in a group share one set of times */
+    Arrays,
+    /** Each chromatogram in the group has its own times */
+    ChromatogramGroupData;
 
-    /** The group header flags that select this format */
-    private final int _flags;
-
-    ChromatogramBinaryFormat(int flags)
+    public static ChromatogramBinaryFormat of(ChromatogramGroup group)
     {
-        _flags = flags;
+        return group.storedChromatograms().eachHasOwnTimes() ? ChromatogramGroupData : Arrays;
     }
 
     /**
-     * Decodes a group's chromatograms from their bytes as stored in the skyd file.
+     * Decodes a group's chromatograms from their bytes as stored in the skyd file, on one set of times as
+     * Skyline interpolates them.
      * @param uncompressedSize null when not known, as for data stored before LabKey saved it
      * @param numTrans -1 for a group without transitions, which still has one chromatogram
      */
     public Chromatogram readChromatogram(byte[] compressedBytes, @Nullable Integer uncompressedSize, int numPoints, int numTrans,
                                          Chromatogram.SourceStatus status) throws SkylineAlgorithms.SkylineAlgorithmsException
     {
-        List<TimeIntensities> transitionTimeIntensities = SkylineAlgorithms.decodeChromatograms(compressedBytes,
-                        uncompressedSize, numPoints, numTrans == -1 ? 1 : numTrans, _flags).stream()
-                .map(chromatogram -> new TimeIntensities(chromatogram.times(), chromatogram.intensities()))
-                .collect(Collectors.toList());
-        return new Chromatogram(transitionTimeIntensities, status);
+        StoredChromatograms stored = new StoredChromatograms(0, compressedBytes.length, uncompressedSize, numPoints,
+                numTrans == -1 ? 1 : numTrans, this == ChromatogramGroupData);
+        return new Chromatogram(stored.decodeInterpolated(compressedBytes), status);
     }
 }
