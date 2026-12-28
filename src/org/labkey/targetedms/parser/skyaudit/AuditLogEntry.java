@@ -27,10 +27,10 @@ import org.labkey.targetedms.TargetedMSRun;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.text.DecimalFormat;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -41,6 +41,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 
 public class AuditLogEntry
@@ -54,14 +55,19 @@ public class AuditLogEntry
     private String _formatVersion;
     private String _reason;
     private String _extraInfo;
+    /** The extra info as it is in the .skyl file, which the hash was calculated from */
+    private String _extraInfoText;
+    private String _mode;
     private String _entryHash;
     private String _parentEntryHash;
     protected GUID _documentGUID;
 
     byte[] _calculatedHashBytes;
 
+    private static final String MODE_SMALL_MOLECULES = "m";
+    private static final String MODE_MIXED = "x";
     private static final BigDecimal SEQUENTIAL_LOG_HASH_MIN_VERSION = new BigDecimal("20.21");
-    private static final int SHA256_HASH_LENGTH = 32;
+    private static final BigDecimal SHA256_LOG_HASH_MIN_VERSION = new BigDecimal("26.12");
 
     public AuditLogEntry()
     {
@@ -199,8 +205,9 @@ public class AuditLogEntry
 
     public byte[] getTimezoneHashingBytes()
     {
-        DecimalFormat dd = new DecimalFormat("##.#");
-        return dd.format(_timezoneOffsetMinutes/60.).getBytes(StandardCharsets.UTF_8);
+        // Hours with all their digits, such as "5.75" for Nepal
+        BigDecimal hours = BigDecimal.valueOf(_timezoneOffsetMinutes).divide(BigDecimal.valueOf(60), 15, RoundingMode.HALF_UP);
+        return hours.stripTrailingZeros().toPlainString().getBytes(StandardCharsets.UTF_8);
     }
 
     //--------------------------------------------------------------------------------
@@ -246,28 +253,31 @@ public class AuditLogEntry
     }
 
     /**
-     * Skyline 26.12 and later hash new audit log entries (and the root) with SHA-256. Entries saved earlier keep their
-     * SHA-1 hashes, because those may already be recorded as anchors, so the algorithm is told by the hash length.
-     * @return true if the given Base64 hash is a SHA-256 hash
+     * @return the algorithm that Skyline uses for all the hashes of an audit log of the given format, including the root hash
      */
-    public static boolean isSha256Hash(String hash)
+    public static MessageDigest createDigest(BigDecimal documentFormatVersion)
     {
-        if (hash == null)
-            return false;
         try
         {
-            return Base64.getDecoder().decode(hash).length == SHA256_HASH_LENGTH;
+            return MessageDigest.getInstance(documentFormatVersion.compareTo(SHA256_LOG_HASH_MIN_VERSION) >= 0 ? "SHA-256" : "SHA1");
         }
-        catch (IllegalArgumentException e)
+        catch (NoSuchAlgorithmException e)
         {
-            return false;
+            throw new IllegalStateException("Couldn't find hash algorithm", e);
         }
     }
 
-    /** @return true if this entry's hash from the .skyl file is a SHA-256 hash */
-    public boolean isSha256()
+    /**
+     * Skyline hashes every entry again when it saves an audit log in a format with other hashes, so the entries of one
+     * document have different hashes before and after it is saved by Skyline 26.12.
+     * @return true if this is the same change to the document as another entry whose hash was calculated differently
+     */
+    public boolean isRehashOf(AuditLogEntry other)
     {
-        return isSha256Hash(_entryHash);
+        return getOffsetCreateTimestamp().isEqual(other.getOffsetCreateTimestamp()) &&
+                Objects.equals(_userName, other._userName) &&
+                Objects.equals(_formatVersion, other._formatVersion) &&
+                _entryHash != null && other._entryHash != null && _entryHash.length() != other._entryHash.length();
     }
 
     /***
@@ -286,40 +296,50 @@ public class AuditLogEntry
     public String calculateHash()
     {
         var utf8 = StandardCharsets.UTF_8;
-        try
+        if (_documentFormatVersion == null)
         {
-            MessageDigest digest = MessageDigest.getInstance(isSha256() ? "SHA-256" : "SHA1");
-            digest.update(_userName.getBytes(utf8));
-            if (_extraInfo != null)
-                digest.update(_extraInfo.getBytes(utf8));
-            if (_reason != null)
+            throw new IllegalStateException("Can't calculate the hash without knowing the document format version");
+        }
+
+        MessageDigest digest = createDigest(_documentFormatVersion);
+        digest.update(_userName.getBytes(utf8));
+        if (_mode != null)
+            digest.update(getModeHashingBytes());
+        if (_extraInfoText != null)
+            digest.update(_extraInfoText.getBytes(utf8));
+
+        // The reason for the entry is after the undo-redo and summary messages
+        int messageCount = 0;
+        for (AuditLogMessage msg : _allInfoMessage)
+        {
+            digest.update(msg.getHashBytes(utf8));
+            if (++messageCount == 2 && _reason != null)
                 digest.update(_reason.getBytes(utf8));
-
-            for (AuditLogMessage msg : _allInfoMessage)
-                digest.update(msg.getHashBytes(utf8));
-
-            digest.update(_formatVersion.getBytes(utf8));
-            digest.update(getTimestampHashingBytes());
-            digest.update(getTimezoneHashingBytes());
-
-            if (_documentFormatVersion == null)
-            {
-                throw new IllegalStateException("Can't calculate the hash without knowing the document format version");
-            }
-
-            if (_parentEntryHash != null && _documentFormatVersion.compareTo(SEQUENTIAL_LOG_HASH_MIN_VERSION) >= 0)
-            {
-                digest.update(Base64.getDecoder().decode(_parentEntryHash));
-            }
-
-            _calculatedHashBytes = digest.digest();
-
-            return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
         }
-        catch (NoSuchAlgorithmException e)
+
+        digest.update(_formatVersion.getBytes(utf8));
+        digest.update(getTimestampHashingBytes());
+        digest.update(getTimezoneHashingBytes());
+
+        if (_parentEntryHash != null && _documentFormatVersion.compareTo(SEQUENTIAL_LOG_HASH_MIN_VERSION) >= 0)
         {
-            throw new IllegalStateException("Couldn't find hash algorithm", e);
+            digest.update(Base64.getDecoder().decode(_parentEntryHash));
         }
+
+        _calculatedHashBytes = digest.digest();
+
+        return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
+    }
+
+    /** Skyline hashes the number of the document type as a two-byte character, unless the document is proteomic */
+    private byte[] getModeHashingBytes()
+    {
+        return switch (_mode)
+        {
+            case MODE_SMALL_MOLECULES -> new byte[]{1, 0};
+            case MODE_MIXED -> new byte[]{2, 0};
+            default -> new byte[0];
+        };
     }
 
     /***
@@ -412,6 +432,22 @@ public class AuditLogEntry
     public void setExtraInfo(String extraInfo)
     {
         _extraInfo = extraInfo;
+    }
+
+    void setExtraInfoText(String extraInfoText)
+    {
+        _extraInfoText = extraInfoText;
+    }
+
+    /** The "mode" attribute, which is "m" for small molecules, "x" for mixed and otherwise "p" or null */
+    void setMode(String mode)
+    {
+        _mode = mode;
+    }
+
+    boolean hasSmallMolecules()
+    {
+        return MODE_SMALL_MOLECULES.equals(_mode) || MODE_MIXED.equals(_mode);
     }
 
     public void setEntryHash(String entryHash)

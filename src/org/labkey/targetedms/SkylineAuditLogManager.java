@@ -33,6 +33,7 @@ import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.module.ModuleProperty;
 import org.labkey.api.query.FieldKey;
@@ -54,7 +55,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -77,9 +77,7 @@ public class SkylineAuditLogManager
         GUID _documentGUID;
         AuditLogTree _logTree;
         Long _runId;
-        // The .skyl root hash is SHA-1 before Skyline 26.12 and SHA-256 after; its length tells which to compare
-        MessageDigest _rootHashSha1 = null;
-        MessageDigest _rootHashSha256 = null;
+        MessageDigest _rootHash;
     }
 
     public SkylineAuditLogManager(@NotNull Container pContainer, @Nullable Logger jobLogger)
@@ -94,21 +92,12 @@ public class SkylineAuditLogManager
         context._logFile = pAuditLogFile;
         context._documentGUID = pDocumentGUID;
         context._runId = run.getId();
-        try
-        {
-            context._rootHashSha1 = MessageDigest.getInstance("SHA1");
-            context._rootHashSha256 = MessageDigest.getInstance("SHA-256");
-        }
-        catch (NoSuchAlgorithmException e)
-        {
-            _securityMgr.reportErrorForIntegrityLevel("Cannot verify root hash because a hash algorithm is not available.",
-                    SkylineAuditLogSecurityManager.INTEGRITY_LEVEL.ANY);
-        }
 
         if (verifyPreRequisites(context))
         {
             try (SkylineAuditLogParser parser = new SkylineAuditLogParser(context._logFile, _logger))
             {
+                context._rootHash = AuditLogEntry.createDigest(parser.getFormatVersion());
                 int entriesCount = persistAuditLog(user, context, parser);
                 verifyPostRequisites(context, parser);
                 return entriesCount;
@@ -199,9 +188,7 @@ public class SkylineAuditLogManager
             {
                 AuditLogEntry ent = parser.parseLogEntry();
                 ent.setDocumentGUID(pContext._documentGUID);
-                byte[] entryHashBytes = ent.getEntryHash().getBytes(StandardCharsets.UTF_8);
-                pContext._rootHashSha1.update(entryHashBytes);
-                pContext._rootHashSha256.update(entryHashBytes);
+                pContext._rootHash.update(ent.getEntryHash().getBytes(StandardCharsets.UTF_8));
                 // Insert at the beginning of the list so we can quickly iterate in reverse order for validation
                 entries.addFirst(ent);
             }
@@ -224,10 +211,8 @@ public class SkylineAuditLogManager
                 ent.setParentEntryHash(previousEntry.getEntryHash());
             }
 
-            //throw or log the results based on the integrity level setting. Once an entry is SHA-256 every later one
-            //must be, so an entry cannot be replaced by a weaker SHA-1 one.
-            boolean downgraded = previousEntry != null && previousEntry.isSha256() && !ent.isSha256();
-            if (downgraded || !ent.verifyHash())
+            //throw or log the results based on the integrity level setting
+            if (!ent.verifyHash())
             {
                 if (hashValidationFailures == 0)
                 {
@@ -271,7 +256,8 @@ public class SkylineAuditLogManager
             }
             else
             {
-                if (treePointer.getParentEntryHash() == null && treePointer.getTreeSize() > 1)
+                // The hashes of a document change when Skyline 26.12 first saves it. Its log is then another branch from the root.
+                if (treePointer.getParentEntryHash() == null && treePointer.getTreeSize() > 1 && !isRehashOfFirstEntry(ent))
                 {
                     throw new AuditLogException("Invalid audit log. Documents with same GUID should have same first audit log entry.");
                 }
@@ -292,11 +278,19 @@ public class SkylineAuditLogManager
         return entries.size();
     }
 
+    /** @return true if a first entry of the document that is already in the database is the same change with another kind of hash */
+    private boolean isRehashOfFirstEntry(AuditLogEntry entry)
+    {
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("DocumentGUID"), entry.getDocumentGUID().toString());
+        filter.addCondition(FieldKey.fromParts("ParentEntryHash"), AuditLogTree.NULL_STRING);
+        return new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), filter, null)
+                .getArrayList(AuditLogEntry.class).stream().anyMatch(entry::isRehashOf);
+    }
+
     private void verifyPostRequisites(AuditLogImportContext pContext, SkylineAuditLogParser parser) throws AuditLogException
     {
         //verify the document-level hash if required
-        MessageDigest rootHash = AuditLogEntry.isSha256Hash(parser.getEnRootHash()) ? pContext._rootHashSha256 : pContext._rootHashSha1;
-        byte[] rootHashBytes = rootHash.digest();
+        byte[] rootHashBytes = pContext._rootHash.digest();
         String rootHashString = new String(Base64.getEncoder().encode(rootHashBytes), StandardCharsets.US_ASCII);
         if(!rootHashString.equals(parser.getEnRootHash()))
         {
@@ -465,33 +459,60 @@ public class SkylineAuditLogManager
             validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sequential.zip");
         }
 
-        /**
-         * MethodEdit_v1_sequential opened and saved by Skyline 26.12, which added one entry: the three saved entries
-         * keep their SHA-1 hashes and the new entry and the root hash are SHA-256.
-         */
+        /** MethodEdit_v1_sequential saved in format 26.12, which has messages as text and SHA-256 hashes */
         @Test
-        public void validateSha256Hash() throws IOException, AuditLogException
+        public void validateMessageTextHash() throws IOException, AuditLogException
         {
-            validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sha256.zip", 5);
+            validateHashIntegrity("AuditLogFiles/MethodEdit_v1_26.12.zip");
         }
 
         @Test
-        public void rejectTamperedSha256Hash() throws IOException
+        public void rejectTamperedMessageText() throws IOException
         {
             try
             {
-                validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sha256_hacked.zip", 5);
+                validateHashIntegrity("AuditLogFiles/MethodEdit_v1_26.12_hacked.zip");
                 fail("Import did not fail on tampered hash values");
             }
             catch (AuditLogException ignored) {}
         }
 
-        private void validateHashIntegrity(String fileName) throws AuditLogException, IOException
+        /**
+         * All the hashes of a document change when it is first saved in format 26.12. Its versions from before and after
+         * that can be uploaded in any order, and each keeps its own entries when the other is deleted.
+         */
+        @Test
+        public void importRehashedLog() throws IOException, AuditLogException
         {
-            validateHashIntegrity(fileName, 4);
+            enableHashValidation();
+            TargetedMSRun oldRun = getNewRun(_docGUID);
+            assertEquals(4, persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", oldRun).getTreeSize());
+            TargetedMSRun newRun = getNewRun(_docGUID);
+            assertEquals(7, persistALogFile("AuditLogFiles/MethodEdit_v1_26.12.zip", newRun).getTreeSize());
+            // No new entries, but the last one is in the tree once for each version that ends with it
+            assertEquals(8, persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", getNewRun(_docGUID)).getTreeSize());
+
+            SkylineAuditLogManager importer = new SkylineAuditLogManager(_container, null);
+            importer.deleteDocumentVersionLog(newRun.getId());
+            AuditLogTree tree = importer.buildLogTree(_docGUID);
+            assertNotNull(tree.findVersionEntry(oldRun.getId()));
+            assertNull(tree.findVersionEntry(newRun.getId()));
         }
 
-        private void validateHashIntegrity(String fileName, int expectedTreeSize) throws AuditLogException, IOException
+        /** A different log for the same document is still refused */
+        @Test
+        public void rejectUnrelatedLog() throws IOException, AuditLogException
+        {
+            persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", getNewRun(_docGUID));
+            try
+            {
+                persistALogFile("AuditLogFiles/MessageText_26.12.zip", getNewRun(_docGUID));
+                fail("Import did not fail on a log with another first entry");
+            }
+            catch (AuditLogException ignored) {}
+        }
+
+        private void validateHashIntegrity(String fileName) throws AuditLogException, IOException
         {
             enableHashValidation();
             File logFile = UnitTestUtil.extractLogFromZip(UnitTestUtil.getSampleDataFile(fileName), _logger);
@@ -499,7 +520,7 @@ public class SkylineAuditLogManager
             importer.importAuditLogFile(_user, logFile, _docGUID, getNewRun(_docGUID));
             AuditLogTree tree = importer.buildLogTree(_docGUID);
             assertNotNull(tree);
-            assertEquals(expectedTreeSize, tree.getTreeSize());
+            assertEquals(4, tree.getTreeSize());
         }
 
         @Test

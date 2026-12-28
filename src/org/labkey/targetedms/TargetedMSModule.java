@@ -76,6 +76,8 @@ import org.labkey.targetedms.folderImport.QCFolderWriterFactory;
 import org.labkey.targetedms.parser.Protein;
 import org.labkey.targetedms.parser.SampleFile;
 import org.labkey.targetedms.parser.SpectrumFilter;
+import org.labkey.targetedms.parser.skyaudit.AuditLogMessageText;
+import org.labkey.targetedms.parser.skyaudit.CarriageReturnInputStream;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogParser;
 import org.labkey.targetedms.passport.PassportController;
 import org.labkey.targetedms.pipeline.TargetedMSPipelineProvider;
@@ -234,7 +236,7 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
     @Override
     public Double getSchemaVersion()
     {
-        return 26.012;
+        return 26.013;
     }
 
     @Override
@@ -730,6 +732,8 @@ public class TargetedMSModule extends SpringModule implements ProteomicsModule
             ReplicateLabelMinimizer.TestCase.class,
             SampleFile.TestCase.class,
             SkylineAuditLogParser.TestCase.class,
+            AuditLogMessageText.TestCase.class,
+            CarriageReturnInputStream.TestCase.class,
             SkylineAuditLogParser.XxeTestCase.class,
             TargetedMSController.TestCase.class,
             PrecursorManager.TestCase.class,

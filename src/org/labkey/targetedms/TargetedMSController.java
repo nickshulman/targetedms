@@ -233,6 +233,7 @@ import org.labkey.targetedms.parser.SkylineDocumentParser;
 import org.labkey.targetedms.parser.TransitionChromInfo;
 import org.labkey.targetedms.parser.list.ListDefinition;
 import org.labkey.targetedms.parser.skyaudit.AuditLogEntry;
+import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogParser;
 import org.labkey.targetedms.parser.speclib.SpeclibReaderException;
 import org.labkey.targetedms.query.ChromatogramDisplayColumnFactory;
 import org.labkey.targetedms.query.ConflictResultsManager;
@@ -4670,6 +4671,7 @@ public class TargetedMSController extends SpringActionController
             ApiSimpleResponse response = new ApiSimpleResponse();
             response.put("SKY_version", SkylineDocumentParser.MAX_SUPPORTED_VERSION);
             response.put("SKYD_version", SkylineBinaryParser.FORMAT_VERSION_CACHE.ordinal());
+            response.put("audit_log_version", SkylineAuditLogParser.MAX_SUPPORTED_VERSION);
             return response;
         }
     }
