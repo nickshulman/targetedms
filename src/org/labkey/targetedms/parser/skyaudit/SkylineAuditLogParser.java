@@ -49,6 +49,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
@@ -71,6 +72,7 @@ public class SkylineAuditLogParser implements AutoCloseable
     private static final String SKYLINE_VERSION = "skyline_version";
     private static final String TIME_STAMP = "time_stamp";
     private static final String USER = "user";
+    private static final String MODE = "mode";
     private static final String REASON = "reason";
     private static final String EXTRA_INFO = "extra_info";
     private static final String EXTRA_INFO_ENGLISH = "en_extra_info";
@@ -81,11 +83,24 @@ public class SkylineAuditLogParser implements AutoCloseable
     //--------- log message
     private static final String MESSAGE_TYPE = "type";
     private static final String MESSAGE_NAME = "name";
-    private static final String MESSAGE_TEXT = "en_expanded";
+    private static final String MESSAGE_ENGLISH = "en_expanded";
     private static final String MESSAGE_REASON = "reason";
+    //--------- log message and extra info since format 26.12
+    private static final String TEXT = "text";
+    //--------- files used by the change, since format 26.13
+    private static final String FILE = "file";
+    private static final String FILE_PATH = "path";
+    private static final String CONTAINED_FILE_NAME = "name";
+    private static final String FILE_STORED_NAME = "stored_name";
+    private static final String FILE_SIZE = "size";
+    private static final String FILE_SHA256 = "sha256";
 
+    /** The latest format of audit log that this can read. Skyline does not upload a later one. */
+    public static final BigDecimal MAX_SUPPORTED_VERSION = new BigDecimal("26.13");
 
     private static final String SCHEMA_FILE = "schemas/Skyl.xsd";
+    private static final String MESSAGE_TEXT_SCHEMA_FILE = "schemas/Skyl_26.13.xsd";
+    private static final BigDecimal MESSAGE_TEXT_MIN_VERSION = new BigDecimal("26.12");
 
     private final File _file;
     private final Logger _logger;
@@ -103,6 +118,7 @@ public class SkylineAuditLogParser implements AutoCloseable
 
         try
         {
+            _formatVersion = readFormatVersion();
             validateXml();
             parseLogHeader();
         }
@@ -111,6 +127,32 @@ public class SkylineAuditLogParser implements AutoCloseable
         }
     }
 
+
+    /** Reads the format version, which says which schema the file must be valid for. Null if there is none, which no schema allows. */
+    private BigDecimal readFormatVersion() throws IOException, XMLStreamException
+    {
+        try (InputStream auditLogStream = new BufferedInputStream(new FileInputStream(_file)))
+        {
+            XMLStreamReader reader = XmlBeansUtil.XML_INPUT_FACTORY.createXMLStreamReader(auditLogStream);
+            try
+            {
+                // Passes over a DOCTYPE, which validateXml() refuses
+                while (reader.next() != XMLStreamReader.START_ELEMENT) {}
+
+                String formatVersion = reader.getAttributeValue(null, FORMAT_VERSION);
+                return formatVersion == null ? null : new BigDecimal(formatVersion);
+            }
+            finally
+            {
+                reader.close();
+            }
+        }
+    }
+
+    private boolean hasMessageText()
+    {
+        return _formatVersion != null && _formatVersion.compareTo(MESSAGE_TEXT_MIN_VERSION) >= 0;
+    }
 
     private void validateXml() throws IOException, SAXException, AuditLogParsingException
     {
@@ -128,10 +170,11 @@ public class SkylineAuditLogParser implements AutoCloseable
     @NotNull
     private InputStream openSchemaInputStream() throws AuditLogParsingException, FileNotFoundException
     {
+        String schemaFile = hasMessageText() ? MESSAGE_TEXT_SCHEMA_FILE : SCHEMA_FILE;
         if (ModuleLoader.getInstance() != null)
         {   //if we are running web test
             Module module = ModuleLoader.getInstance().getModule(TargetedMSModule.class);
-            FileResource schemaResource = (FileResource) module.getModuleResolver().lookup(Path.parse(SCHEMA_FILE));
+            FileResource schemaResource = (FileResource) module.getModuleResolver().lookup(Path.parse(schemaFile));
             if (schemaResource == null)
             {
                 throw new AuditLogParsingException("Schema file not found in the module resources.");
@@ -140,7 +183,7 @@ public class SkylineAuditLogParser implements AutoCloseable
         }
 
         //this is for unit testing
-        return new FileInputStream(UnitTestUtil.getResourcesFile(SCHEMA_FILE));
+        return new FileInputStream(UnitTestUtil.getResourcesFile(schemaFile));
     }
 
     /***
@@ -150,7 +193,7 @@ public class SkylineAuditLogParser implements AutoCloseable
     private void parseLogHeader() throws IOException, XMLStreamException
     {
         _fileStream = new FileInputStream(_file);
-        _stream = XmlBeansUtil.XML_INPUT_FACTORY.createXMLStreamReader(_fileStream);
+        _stream = XmlBeansUtil.XML_INPUT_FACTORY.createXMLStreamReader(new CarriageReturnInputStream(_fileStream));
 
         //Skipping most XML structure validation since the file passed the schema validation
         int evtType = _stream.nextTag();     //log root element read
@@ -159,13 +202,6 @@ public class SkylineAuditLogParser implements AutoCloseable
         {
             throw new IllegalStateException("Root element was not " + AUDIT_LOG_ROOT);
         }
-
-        String formatVersion = _stream.getAttributeValue(null, FORMAT_VERSION);
-        if (formatVersion == null)
-        {
-            throw new IllegalStateException("Could not find " + FORMAT_VERSION + " attribute on " + AUDIT_LOG_ROOT);
-        }
-        _formatVersion = new BigDecimal(formatVersion);
 
         while(_stream.hasNext()){
             evtType = _stream.nextTag();
@@ -205,6 +241,7 @@ public class SkylineAuditLogParser implements AutoCloseable
             throw new AuditLogParsingException(String.format("Invalid date/time format in audit log file: %s", timeStamp), e);
         }
         result.setUserName(_stream.getAttributeValue(null, USER));
+        result.setMode(_stream.getAttributeValue(null, MODE));
 
         int messageCount = 0;
         while(_stream.hasNext()){
@@ -215,18 +252,21 @@ public class SkylineAuditLogParser implements AutoCloseable
                             result.setReason(_stream.getElementText());
                             break;
                         case EXTRA_INFO_ENGLISH:
-                            result.setExtraInfo(_stream.getElementText().replace("\n", "\r\n"));
                         case EXTRA_INFO:
-                            if(result.getExtraInfo() == null)
-                                result.setExtraInfo(_stream.getElementText().replace("\n", "\r\n"));
+                            // The English text is after the extra info, and replaces it
+                            parseExtraInfo(result);
                             break;
                         case UNDO_REDO_MSG:
                         case SUMMARY_MSG:
                         case MESSAGE:
-                            AuditLogMessage msg = this.parseAuditLogMessage();
+                            boolean isDetail = _stream.getLocalName().equals(MESSAGE);
+                            AuditLogMessage msg = this.parseAuditLogMessage(isDetail, result.hasSmallMolecules());
                             msg.setOrderNumber(messageCount);
                             result._allInfoMessage.add(msg);
                             messageCount++;
+                            break;
+                        case FILE:
+                            result._files.add(parseFile());
                             break;
                         case EN_HASH:
                             result.setEntryHash(_stream.getElementText());
@@ -249,7 +289,47 @@ public class SkylineAuditLogParser implements AutoCloseable
         return !XmlUtil.isEndElement(_stream, XMLStreamReader.END_ELEMENT, AUDIT_LOG);
     }
 
-    private AuditLogMessage parseAuditLogMessage() throws XMLStreamException, AuditLogParsingException{
+    private AuditLogEntryFile parseFile() throws XMLStreamException
+    {
+        AuditLogEntryFile file = parseFileAttributes(FILE_PATH);
+        while (_stream.nextTag() == XMLStreamReader.START_ELEMENT)      // The schema allows only "contained_file"
+        {
+            file.addContainedFile(parseFileAttributes(CONTAINED_FILE_NAME));
+            _stream.nextTag();      // The schema allows no contents
+        }
+        return file;
+    }
+
+    private AuditLogEntryFile parseFileAttributes(String pathAttribute)
+    {
+        AuditLogEntryFile file = new AuditLogEntryFile();
+        file.setFilePath(_stream.getAttributeValue(null, pathAttribute));
+        file.setStoredName(_stream.getAttributeValue(null, FILE_STORED_NAME));
+        String size = _stream.getAttributeValue(null, FILE_SIZE);
+        file.setFileSize(size == null ? null : Long.valueOf(size));
+        file.setSha256(_stream.getAttributeValue(null, FILE_SHA256));
+        return file;
+    }
+
+    private void parseExtraInfo(AuditLogEntry entry) throws XMLStreamException
+    {
+        if (hasMessageText())
+        {
+            _stream.nextTag();      // The schema allows only a text element
+            String text = _stream.getElementText();
+            _stream.nextTag();
+            entry.setExtraInfoText(text);
+            entry.setExtraInfo(AuditLogMessageText.toEnglish(text, true, entry.hasSmallMolecules()));
+        }
+        else
+        {
+            String text = _stream.getElementText();
+            entry.setExtraInfoText(text);
+            entry.setExtraInfo(text);
+        }
+    }
+
+    private AuditLogMessage parseAuditLogMessage(boolean isDetail, boolean hasSmallMolecules) throws XMLStreamException, AuditLogParsingException{
         List<String> names = new LinkedList<>();
         AuditLogMessage result = new AuditLogMessage();
         while(_stream.hasNext()){
@@ -259,8 +339,12 @@ public class SkylineAuditLogParser implements AutoCloseable
                         case MESSAGE_TYPE:
                             result._messageType = _stream.getElementText();
                             break;
-                        case MESSAGE_TEXT:
+                        case MESSAGE_ENGLISH:
                             result._enText = _stream.getElementText();
+                            break;
+                        case TEXT:
+                            result._text = _stream.getElementText();
+                            result._enText = AuditLogMessageText.toEnglish(result._text, isDetail, hasSmallMolecules);
                             break;
                         case MESSAGE_NAME:
                             names.add(_stream.getElementText());
@@ -290,6 +374,11 @@ public class SkylineAuditLogParser implements AutoCloseable
         catch(IOException | XMLStreamException e){
             _logger.warn("Exception when trying to close audit log XML stream.", e);
         }
+    }
+
+    public BigDecimal getFormatVersion()
+    {
+        return _formatVersion;
     }
 
     public String getDocumentHash()
@@ -376,6 +465,42 @@ public class SkylineAuditLogParser implements AutoCloseable
             }
         }
 
+        /** The hashes and the English text in this sample were calculated by Skyline */
+        @Test
+        public void testMessageText() throws XMLStreamException, AuditLogException, AuditLogParsingException, IOException
+        {
+            File logFile = UnitTestUtil.extractLogFromZip(UnitTestUtil.getSampleDataFile("AuditLogFiles/MessageText_26.12.zip"), _logger);
+            List<AuditLogEntry> entries = new ArrayList<>();
+            try (SkylineAuditLogParser parser = new SkylineAuditLogParser(logFile, _logger))
+            {
+                while (parser.hasNextEntry())
+                    entries.add(parser.parseLogEntry());
+            }
+
+            // The last entry is first in the file
+            assertEquals(3, entries.size());
+            for (int i = 0; i < entries.size(); i++)
+            {
+                if (i + 1 < entries.size())
+                    entries.get(i).setParentEntryHash(entries.get(i + 1).getEntryHash());
+                assertEquals(entries.get(i).getEntryHash(), entries.get(i).calculateHash());
+            }
+
+            assertEquals(List.of("Removed 12 empty molecules", "Removed 12 empty molecules",
+                    "Molecule Settings > Filter > Min m/z changed from \"50\" to \"1.73\""), getEnglish(entries.get(0)));
+            assertEquals(List.of("Imported results from run 1.raw", "Imported results from run 1.raw",
+                    "Imported results from C:\\Data\\run 1.raw",
+                    "Set a,\"b,c\",\"say \"\"hi\"\"\",3, True, False"), getEnglish(entries.get(1)));
+            assertEquals(List.of("Text a:b and plain -0.004 5 1E-07 x bad", "Colon: Peptide: nested 10:30",
+                    "First line\r\nsecond line\nthird line"), getEnglish(entries.get(2)));
+            assertEquals("PEPTIDE\r\nELVIS4\nLIVES{braces} back\\slash \\x0001 end", entries.get(2).getExtraInfo());
+        }
+
+        private List<String> getEnglish(AuditLogEntry entry)
+        {
+            return entry.getAllInfoMessage().stream().map(AuditLogMessage::getEnText).toList();
+        }
+
         //TODO: Validate against different files.
     }
 
@@ -397,8 +522,11 @@ public class SkylineAuditLogParser implements AutoCloseable
         {
             Module module = ModuleLoader.getInstance().getModule(TargetedMSModule.class);
             assertNotNull("TargetedMS module must be registered, otherwise validateXml() never validates", module);
-            assertNotNull("Bundled " + SCHEMA_FILE + " must be resolvable, otherwise validateXml() never validates",
-                module.getModuleResolver().lookup(Path.parse(SCHEMA_FILE)));
+            for (String schemaFile : List.of(SCHEMA_FILE, MESSAGE_TEXT_SCHEMA_FILE))
+            {
+                assertNotNull("Bundled " + schemaFile + " must be resolvable, otherwise validateXml() never validates",
+                    module.getModuleResolver().lookup(Path.parse(schemaFile)));
+            }
         }
 
         /** Conforming apart from the injected reference, so validation gets far enough to matter. */

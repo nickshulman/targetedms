@@ -33,6 +33,7 @@ import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.module.ModuleProperty;
 import org.labkey.api.query.FieldKey;
@@ -42,6 +43,7 @@ import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.targetedms.parser.skyaudit.AuditLogEntry;
+import org.labkey.targetedms.parser.skyaudit.AuditLogEntryFile;
 import org.labkey.targetedms.parser.skyaudit.AuditLogException;
 import org.labkey.targetedms.parser.skyaudit.AuditLogParsingException;
 import org.labkey.targetedms.parser.skyaudit.AuditLogTree;
@@ -54,7 +56,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -77,7 +78,7 @@ public class SkylineAuditLogManager
         GUID _documentGUID;
         AuditLogTree _logTree;
         Long _runId;
-        MessageDigest _rootHash = null;
+        MessageDigest _rootHash;
     }
 
     public SkylineAuditLogManager(@NotNull Container pContainer, @Nullable Logger jobLogger)
@@ -92,20 +93,12 @@ public class SkylineAuditLogManager
         context._logFile = pAuditLogFile;
         context._documentGUID = pDocumentGUID;
         context._runId = run.getId();
-        try
-        {
-            context._rootHash = MessageDigest.getInstance("SHA1");
-        }
-        catch (NoSuchAlgorithmException e)
-        {
-            _securityMgr.reportErrorForIntegrityLevel("Cannot verify root hash because SHA1 algorithm is not available.",
-                    SkylineAuditLogSecurityManager.INTEGRITY_LEVEL.ANY);
-        }
 
         if (verifyPreRequisites(context))
         {
             try (SkylineAuditLogParser parser = new SkylineAuditLogParser(context._logFile, _logger))
             {
+                context._rootHash = AuditLogEntry.createDigest(parser.getFormatVersion());
                 int entriesCount = persistAuditLog(user, context, parser);
                 verifyPostRequisites(context, parser);
                 return entriesCount;
@@ -264,7 +257,8 @@ public class SkylineAuditLogManager
             }
             else
             {
-                if (treePointer.getParentEntryHash() == null && treePointer.getTreeSize() > 1)
+                // The hashes of a document change when Skyline 26.12 first saves it. Its log is then another branch from the root.
+                if (treePointer.getParentEntryHash() == null && treePointer.getTreeSize() > 1 && !isRehashOfFirstEntry(ent))
                 {
                     throw new AuditLogException("Invalid audit log. Documents with same GUID should have same first audit log entry.");
                 }
@@ -283,6 +277,15 @@ public class SkylineAuditLogManager
             entries.getLast().insertRunAuditLogEntry(user, pContext._runId);   //and still need to update the terminal entry with the versionId.
 
         return entries.size();
+    }
+
+    /** @return true if a first entry of the document that is already in the database is the same change with another kind of hash */
+    private boolean isRehashOfFirstEntry(AuditLogEntry entry)
+    {
+        SimpleFilter filter = new SimpleFilter(FieldKey.fromParts("DocumentGUID"), entry.getDocumentGUID().toString());
+        filter.addCondition(FieldKey.fromParts("ParentEntryHash"), AuditLogTree.NULL_STRING);
+        return new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), filter, null)
+                .getArrayList(AuditLogEntry.class).stream().anyMatch(entry::isRehashOf);
     }
 
     private void verifyPostRequisites(AuditLogImportContext pContext, SkylineAuditLogParser parser) throws AuditLogException
@@ -387,6 +390,7 @@ public class SkylineAuditLogManager
                 runAuditLogFilter.addCondition(new SimpleFilter.InClause(FieldKey.fromParts("AuditLogEntryId"), deleteEntryIds));
                 Table.delete(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry(), runAuditLogFilter);
                 Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogMessage(), entryFilter);
+                Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), entryFilter);
                 Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), entryFilter);
             }
             else
@@ -455,6 +459,118 @@ public class SkylineAuditLogManager
         public void validateSequentialHash() throws IOException, AuditLogException
         {
             validateHashIntegrity("AuditLogFiles/MethodEdit_v1_sequential.zip");
+        }
+
+        /** MethodEdit_v1_sequential saved in format 26.12, which has messages as text and SHA-256 hashes */
+        @Test
+        public void validateMessageTextHash() throws IOException, AuditLogException
+        {
+            validateHashIntegrity("AuditLogFiles/MethodEdit_v1_26.12.zip");
+        }
+
+        /** An assay library import which used two files. Their names, sizes and hashes are part of the entry's hash. */
+        /** Only the last entry is linked to the run, but the user can see the details of each entry. */
+        @Test
+        public void retrieveEntriesInFolder() throws IOException, AuditLogException
+        {
+            AuditLogTree entry = persistALogFile("AuditLogFiles/AssayLibrary_26.13.zip", getNewRun(_docGUID));
+            int count = 0;
+            while (entry.iterator().hasNext())
+            {
+                entry = entry.iterator().next();
+                count++;
+                assertNotNull(AuditLogEntry.retrieve(entry.getEntryId(), _container));
+                assertNull(AuditLogEntry.retrieve(entry.getEntryId(), _container2));
+            }
+            assertEquals(2, count);
+        }
+
+        @Test
+        public void importFiles() throws IOException, AuditLogException
+        {
+            enableHashValidation();
+            AuditLogTree tree = persistALogFile("AuditLogFiles/AssayLibrary_26.13.zip", getNewRun(_docGUID));
+            assertEquals(3, tree.getTreeSize());
+            AuditLogTree lastEntry = tree;
+            while (lastEntry.iterator().hasNext())
+                lastEntry = lastEntry.iterator().next();
+
+            List<AuditLogEntryFile> files = AuditLogEntryFile.getFiles(lastEntry.getEntryId());
+            assertEquals(2, files.size());
+            assertEquals("I:\\Example\\OpenSWATH_SM4_NoError.csv", files.get(0).getFilePath());
+            assertEquals("8d8f9a3738e92f93-OpenSWATH_SM4_NoError.csv", files.get(0).getStoredName());
+            assertEquals(Long.valueOf(236450), files.get(0).getFileSize());
+            assertTrue(files.get(0).getSha256Hex().startsWith("8d8f9a3738e92f93"));
+            assertEquals("I:\\Example\\OpenSWATH_SM4_iRT.csv", files.get(1).getFilePath());
+        }
+
+        /** Results imported from a Waters folder. The names, sizes and hashes of the files in it are part of the entry's hash. */
+        @Test
+        public void importFilesInFolder() throws IOException, AuditLogException
+        {
+            enableHashValidation();
+            AuditLogTree entry = persistALogFile("AuditLogFiles/WatersFolder_26.13.zip", getNewRun(_docGUID));
+            List<AuditLogEntryFile> files = new LinkedList<>();
+            while (entry.iterator().hasNext())
+            {
+                entry = entry.iterator().next();
+                files.addAll(AuditLogEntryFile.getFiles(entry.getEntryId()));
+            }
+
+            // When the import started, and when it finished and the hashes were known
+            assertEquals(2, files.size());
+            assertEquals(List.of(), files.get(0).getContainedFiles());
+            AuditLogEntryFile folder = files.get(1);
+            assertEquals("I:\\Example\\Mix1_075.raw", folder.getFilePath());
+            assertEquals(100, folder.getContainedFiles().size());
+            assertEquals("_FUNC001.CMP", folder.getContainedFiles().get(0).getFilePath());
+            assertEquals(folder.getFileSize().longValue(), folder.getContainedFiles().stream().mapToLong(AuditLogEntryFile::getFileSize).sum());
+        }
+
+        @Test
+        public void rejectTamperedMessageText() throws IOException
+        {
+            try
+            {
+                validateHashIntegrity("AuditLogFiles/MethodEdit_v1_26.12_hacked.zip");
+                fail("Import did not fail on tampered hash values");
+            }
+            catch (AuditLogException ignored) {}
+        }
+
+        /**
+         * All the hashes of a document change when it is first saved in format 26.12. Its versions from before and after
+         * that can be uploaded in any order, and each keeps its own entries when the other is deleted.
+         */
+        @Test
+        public void importRehashedLog() throws IOException, AuditLogException
+        {
+            enableHashValidation();
+            TargetedMSRun oldRun = getNewRun(_docGUID);
+            assertEquals(4, persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", oldRun).getTreeSize());
+            TargetedMSRun newRun = getNewRun(_docGUID);
+            assertEquals(7, persistALogFile("AuditLogFiles/MethodEdit_v1_26.12.zip", newRun).getTreeSize());
+            // No new entries, but the last one is in the tree once for each version that ends with it
+            assertEquals(8, persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", getNewRun(_docGUID)).getTreeSize());
+
+            SkylineAuditLogManager importer = new SkylineAuditLogManager(_container, null);
+            importer.deleteDocumentVersionLog(newRun.getId());
+            AuditLogTree tree = importer.buildLogTree(_docGUID);
+            assertNotNull(tree.findVersionEntry(oldRun.getId()));
+            assertNull(tree.findVersionEntry(newRun.getId()));
+        }
+
+        /** A different log for the same document is still refused */
+        @Test
+        public void rejectUnrelatedLog() throws IOException, AuditLogException
+        {
+            persistALogFile("AuditLogFiles/MethodEdit_v1_sequential.zip", getNewRun(_docGUID));
+            try
+            {
+                persistALogFile("AuditLogFiles/MessageText_26.12.zip", getNewRun(_docGUID));
+                fail("Import did not fail on a log with another first entry");
+            }
+            catch (AuditLogException ignored) {}
         }
 
         private void validateHashIntegrity(String fileName) throws AuditLogException, IOException

@@ -110,7 +110,9 @@ public class SkylineAuditTable extends VirtualTable<TargetedMSSchema>
         result.addCommonTableExpression(getSqlDialect(), "TargetedMSAuditCTE", "logTree", cteSQL, true);
         result.append("SELECT lt.* \n");
 
-        result.append(", CASE WHEN msg.orderNumber = 0 AND lt.extraInfo IS NOT NULL THEN '(info)' END AS HasExtraInfo\n");
+        result.append(", CASE WHEN msg.orderNumber = 0 AND (lt.extraInfo IS NOT NULL OR EXISTS (SELECT 1 FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), "f")
+                .append(" WHERE f.EntryId = lt.EntryId)) THEN '(info)' END AS HasExtraInfo\n");
         result.append(", msg.OrderNumber\n");
         result.append(", msg.MessageType\n");
         result.append(", msg.enText AS MessageText\n");

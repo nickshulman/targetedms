@@ -45,6 +45,7 @@ import org.jfree.chart.title.TextTitle;
 import org.jfree.data.category.DefaultCategoryDataset;
 import org.jfree.data.xy.XYDataset;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assert;
 import org.junit.Test;
@@ -133,6 +134,7 @@ import org.labkey.api.reports.model.ViewCategoryManager;
 import org.labkey.api.reports.report.RedirectReport;
 import org.labkey.api.reports.report.ReportDescriptor;
 import org.labkey.api.security.ActionNames;
+import org.labkey.api.security.AuthenticationConfiguration;
 import org.labkey.api.security.AuthenticationManager;
 import org.labkey.api.security.Group;
 import org.labkey.api.security.LoginUrls;
@@ -140,6 +142,7 @@ import org.labkey.api.security.RequiresLogin;
 import org.labkey.api.security.RequiresPermission;
 import org.labkey.api.security.SecurityManager;
 import org.labkey.api.security.User;
+import org.labkey.api.security.UserManager;
 import org.labkey.api.security.permissions.AdminPermission;
 import org.labkey.api.security.permissions.ApplicationAdminPermission;
 import org.labkey.api.security.permissions.InsertPermission;
@@ -158,6 +161,7 @@ import org.labkey.api.util.DOM;
 import org.labkey.api.util.DOM.Renderable;
 import org.labkey.api.util.DateUtil;
 import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.GUID;
 import org.labkey.api.util.HelpTopic;
 import org.labkey.api.util.HtmlString;
 import org.labkey.api.util.JsonUtil;
@@ -169,6 +173,7 @@ import org.labkey.api.util.URLHelper;
 import org.labkey.api.util.UnexpectedException;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.BadRequestException;
 import org.labkey.api.view.GridView;
 import org.labkey.api.view.HtmlView;
 import org.labkey.api.view.HttpView;
@@ -228,6 +233,7 @@ import org.labkey.targetedms.parser.SkylineDocumentParser;
 import org.labkey.targetedms.parser.TransitionChromInfo;
 import org.labkey.targetedms.parser.list.ListDefinition;
 import org.labkey.targetedms.parser.skyaudit.AuditLogEntry;
+import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogParser;
 import org.labkey.targetedms.parser.speclib.SpeclibReaderException;
 import org.labkey.targetedms.query.ChromatogramDisplayColumnFactory;
 import org.labkey.targetedms.query.ConflictResultsManager;
@@ -299,6 +305,8 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -4219,6 +4227,503 @@ public class TargetedMSController extends SpringActionController
         }
     }
 
+    /**
+     * Records the hashes of the audit log entries a Skyline save added to a document bound to this folder
+     * (21 CFR Part 11). Repeating an anchor already recorded returns the original receipt, so clients can retry.
+     */
+    @RequiresPermission(InsertPermission.class)
+    public static class AnchorAuditLogAction extends MutatingApiAction<AnchorAuditLogForm>
+    {
+        @Override
+        public Object execute(AnchorAuditLogForm form, BindException errors)
+        {
+            AuditLogAnchorManager.AnchorReceipt receipt = AuditLogAnchorManager.anchor(getContainer(), getUser(), form.getRequest());
+            ApiSimpleResponse response = new ApiSimpleResponse("success", true);
+            response.putAll(toJson(receipt.anchor()));
+            response.put("alreadyAnchored", receipt.alreadyAnchored());
+            response.put("signatures", signaturesJson(getContainer(), receipt.anchor().documentGUID()));
+            return response;
+        }
+    }
+
+    /**
+     * Returns the latest anchor recorded for a Skyline document in this folder, which Skyline compares with the
+     * document's audit log when it opens a Part 11 document. {@code anchor} is null when nothing is recorded here.
+     */
+    @RequiresPermission(ReadPermission.class)
+    public static class GetAuditLogAnchorAction extends ReadOnlyApiAction<DocumentGUIDForm>
+    {
+        @Override
+        public Object execute(DocumentGUIDForm form, BindException errors)
+        {
+            if (!AuditLogAnchorManager.isPart11Folder(getContainer()))
+                throw new BadRequestException("This folder is not set up for 21 CFR Part 11 audit logs");
+
+            GUID documentGUID = form.parseDocumentGUID();
+            AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getLatestAnchor(getContainer(), documentGUID);
+            ApiSimpleResponse response = new ApiSimpleResponse("success", true);
+            response.put("anchor", anchor != null ? toJson(anchor) : null);
+            response.put("signatures", signaturesJson(getContainer(), documentGUID));
+            return response;
+        }
+    }
+
+    /** A recorded state of a Skyline document, as shown on the pages for 21 CFR Part 11 */
+    public record RecordedState(Container container, User user, AuditLogAnchorManager.Anchor anchor,
+                                List<AuditLogAnchorManager.RecordedEntry> entries,
+                                List<AuditLogAnchorManager.RecordingChange> recordingChanges,
+                                List<AuditLogAnchorManager.Signature> signatures)
+    {
+        public String recordedBy()
+        {
+            User recordedBy = UserManager.getUser(anchor.createdBy());
+            return recordedBy != null ? recordedBy.getDisplayName(user) : String.valueOf(anchor.createdBy());
+        }
+
+        public ActionURL detailsURL()
+        {
+            return new ActionURL(AuditLogAnchorAction.class, container).addParameter("anchorId", anchor.anchorId());
+        }
+
+        public ActionURL signURL()
+        {
+            return new ActionURL(SignAuditLogAnchorAction.class, container).addParameter("anchorId", anchor.anchorId());
+        }
+
+        /** The latest changes, newest first, and how many others there are */
+        public List<String> summaries(int maxCount)
+        {
+            List<String> summaries = new ArrayList<>(entries.reversed().stream().map(AuditLogAnchorManager.RecordedEntry::message)
+                    .filter(Objects::nonNull).limit(maxCount).toList());
+            int others = entries.size() - summaries.size();
+            if (others > 0)
+                summaries.add(summaries.isEmpty() ? StringUtilsLabKey.pluralize(others, "change") : "and " + others + " more");
+            return summaries;
+        }
+
+        /**
+         * Describes the recording changes in a recorded state's new entries. A stop means the entries after it, up to
+         * the next start, were made while no Panorama folder recorded the document's saves.
+         */
+        public @Nullable String recordingNote()
+        {
+            if (recordingChanges.contains(AuditLogAnchorManager.RecordingChange.stopped))
+                return "Recording stopped and later resumed: this state includes changes saved while the document was not recorded";
+            if (recordingChanges.contains(AuditLogAnchorManager.RecordingChange.started))
+                return "Recording started";
+            return null;
+        }
+    }
+
+    /** @param run the latest version of the document in the folder, or null if none was uploaded */
+    public record AuditLogAnchorsBean(GUID documentGUID, @Nullable TargetedMSRun run, List<RecordedState> states, boolean canSign)
+    {
+        public ActionURL runURL()
+        {
+            return getRunURL(run);
+        }
+
+        public @Nullable RecordedState signedState()
+        {
+            return states.stream().filter(state -> !state.signatures().isEmpty()).findFirst().orElse(null);
+        }
+
+        public boolean latestIsSigned()
+        {
+            AuditLogAnchorManager.Anchor latest = states.getFirst().anchor();
+            return states.stream().anyMatch(state -> !state.signatures().isEmpty() &&
+                    state.anchor().headEntryHash().equals(latest.headEntryHash()) &&
+                    state.anchor().documentHash().equals(latest.documentHash()));
+        }
+    }
+
+    public record AuditLogAnchorBean(RecordedState state, @Nullable TargetedMSRun run,
+                                     List<AuditLogAnchorManager.RecordedEntry> entries, boolean signing, boolean canSign)
+    {
+        public ActionURL runURL()
+        {
+            return getRunURL(run);
+        }
+
+        public ActionURL historyURL()
+        {
+            return new ActionURL(AuditLogAnchorsAction.class, state.container())
+                    .addParameter("documentGUID", state.anchor().documentGUID().toString());
+        }
+    }
+
+    private static ActionURL getRunURL(TargetedMSRun run)
+    {
+        return getShowRunURL(run.getContainer(), run.getId());
+    }
+
+    private static @Nullable TargetedMSRun getLatestRun(Container container, GUID documentGUID)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(container);
+        filter.addCondition(FieldKey.fromParts("DocumentGUID"), documentGUID.toString());
+        filter.addCondition(FieldKey.fromParts("Deleted"), false);
+        return new TableSelector(TargetedMSManager.getTableInfoRuns(), filter, new Sort("-Id"))
+                .setMaxRows(1).getArrayList(TargetedMSRun.class).stream().findFirst().orElse(null);
+    }
+
+    /** @return the document's recorded states in this folder, newest first */
+    private static List<RecordedState> getRecordedStates(Container container, User user, GUID documentGUID)
+    {
+        Map<Integer, List<AuditLogAnchorManager.Signature>> signatures = AuditLogAnchorManager.getSignatures(container, documentGUID)
+                .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.Signature::anchorId));
+        Map<Integer, List<AuditLogAnchorManager.RecordingChange>> recordingChanges =
+                AuditLogAnchorManager.getRecordingChanges(container, documentGUID);
+        Map<Integer, List<AuditLogAnchorManager.RecordedEntry>> entries = AuditLogAnchorManager.getRecordedEntries(container, documentGUID)
+                .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.RecordedEntry::anchorId));
+        return AuditLogAnchorManager.getAnchors(container, documentGUID).stream().map(anchor -> new RecordedState(container, user, anchor,
+                entries.getOrDefault(anchor.anchorId(), List.of()),
+                recordingChanges.getOrDefault(anchor.anchorId(), List.of()),
+                signatures.getOrDefault(anchor.anchorId(), List.of()))).toList();
+    }
+
+    private static ModelAndView getAnchorView(Container container, User user, int anchorId, boolean signing, BindException errors)
+    {
+        requirePart11Folder(container);
+        AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getAnchor(container, anchorId);
+        if (anchor == null)
+            throw new NotFoundException("No recorded document state " + anchorId + " in this folder");
+
+        List<RecordedState> states = getRecordedStates(container, user, anchor.documentGUID());
+        RecordedState state = states.stream().filter(s -> s.anchor().anchorId() == anchorId).findFirst().orElseThrow();
+        List<AuditLogAnchorManager.RecordedEntry> entries = state.entries();
+        if (signing)
+        {
+            entries = AuditLogAnchorManager.getEntriesToSign(anchor, states.stream().map(RecordedState::anchor).toList(),
+                    states.stream().filter(s -> !s.signatures().isEmpty()).map(s -> s.anchor().anchorId()).collect(Collectors.toSet()),
+                    states.reversed().stream().flatMap(s -> s.entries().stream()).toList());
+        }
+        return new JspView<>("/org/labkey/targetedms/view/auditLogAnchor.jsp", new AuditLogAnchorBean(state,
+                getLatestRun(container, anchor.documentGUID()), entries.reversed(), signing,
+                container.hasPermission(user, InsertPermission.class)), errors);
+    }
+
+    /** History of a Skyline document's recorded states in a Part 11 folder, with their electronic signatures. */
+    @RequiresPermission(ReadPermission.class)
+    public static class AuditLogAnchorsAction extends SimpleViewAction<DocumentGUIDForm>
+    {
+        @Override
+        public ModelAndView getView(DocumentGUIDForm form, BindException errors)
+        {
+            requirePart11Folder(getContainer());
+            GUID documentGUID = form.parseDocumentGUID();
+            List<RecordedState> states = getRecordedStates(getContainer(), getUser(), documentGUID);
+            if (states.isEmpty())
+                throw new NotFoundException("No recorded states for this Skyline document in this folder");
+
+            return new JspView<>("/org/labkey/targetedms/view/auditLogAnchors.jsp", new AuditLogAnchorsBean(documentGUID,
+                    getLatestRun(getContainer(), documentGUID), states, getContainer().hasPermission(getUser(), InsertPermission.class)));
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild("Recorded States and Signatures");
+        }
+    }
+
+    /** One recorded state of a Skyline document: the changes in it, the files they used, and its signatures. */
+    @RequiresPermission(ReadPermission.class)
+    public static class AuditLogAnchorAction extends SimpleViewAction<SignAuditLogAnchorForm>
+    {
+        @Override
+        public ModelAndView getView(SignAuditLogAnchorForm form, BindException errors)
+        {
+            return getAnchorView(getContainer(), getUser(), form.getAnchorId(), false, errors);
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild("Recorded State");
+        }
+    }
+
+    /**
+     * Confirms what the user is about to sign, then sends them to re-authenticate. LabKey's re-authentication (password,
+     * SSO or second factor, whichever the user signed in with) returns to {@link CompleteAuditLogSignatureAction}.
+     */
+    @RequiresPermission(InsertPermission.class)
+    public static class SignAuditLogAnchorAction extends FormViewAction<SignAuditLogAnchorForm>
+    {
+        private URLHelper _reauthUrl;
+
+        @Override
+        public void validateCommand(SignAuditLogAnchorForm form, Errors errors)
+        {
+            if (form.parseMeaning() == null)
+                errors.reject(ERROR_MSG, "Choose the meaning of the signature");
+        }
+
+        @Override
+        public ModelAndView getView(SignAuditLogAnchorForm form, boolean reshow, BindException errors)
+        {
+            return getAnchorView(getContainer(), getUser(), form.getAnchorId(), true, errors);
+        }
+
+        @Override
+        public boolean handlePost(SignAuditLogAnchorForm form, BindException errors)
+        {
+            requirePart11Folder(getContainer());
+            if (AuditLogAnchorManager.getAnchor(getContainer(), form.getAnchorId()) == null)
+                throw new NotFoundException("No recorded document state " + form.getAnchorId() + " in this folder");
+
+            ActionURL completeUrl = new ActionURL(CompleteAuditLogSignatureAction.class, getContainer())
+                    .addParameter("anchorId", form.getAnchorId())
+                    .addParameter("meaning", form.parseMeaning().name());
+            _reauthUrl = getReauthUrl(completeUrl);
+            return true;
+        }
+
+        @Override
+        public URLHelper getSuccessURL(SignAuditLogAnchorForm form)
+        {
+            return _reauthUrl;
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild("Sign Skyline Document State");
+        }
+
+        /** Where to re-authenticate the way the user signed in; straight to completion if their SSO provider cannot re-authenticate. */
+        private URLHelper getReauthUrl(ActionURL completeUrl)
+        {
+            AuthenticationConfiguration.PrimaryAuthenticationConfiguration<?> configuration =
+                    AuthenticationManager.getConfiguration(getViewContext().getSession());
+            if (configuration == null || !configuration.isEnabled())
+                throw new BadRequestException("Your sign-in method could not be determined. Please sign out and sign in again before signing.");
+
+            LoginUrls urls = urlProvider(LoginUrls.class);
+            if (configuration instanceof AuthenticationConfiguration.SSOAuthenticationConfiguration<?> sso)
+                return sso.isReauthenticationSupported() ? urls.getSSOReauthURL(sso, completeUrl) : completeUrl;
+            return urls.getForceReauthURL(getContainer(), true, completeUrl);
+        }
+    }
+
+    /**
+     * Return point from re-authentication, which arrives as a GET carrying the re-auth token. The GET shows the final
+     * confirmation; the POST consumes the token and records the signature (GETs may not write to the database).
+     */
+    @RequiresPermission(InsertPermission.class)
+    public static class CompleteAuditLogSignatureAction extends FormViewAction<SignAuditLogAnchorForm>
+    {
+        private AuditLogAnchorManager.Anchor _anchor;
+
+        @Override
+        public void validateCommand(SignAuditLogAnchorForm form, Errors errors)
+        {
+            if (form.parseMeaning() == null)
+                errors.reject(ERROR_MSG, "Unknown signature meaning");
+        }
+
+        @Override
+        public ModelAndView getView(SignAuditLogAnchorForm form, boolean reshow, BindException errors)
+        {
+            requirePart11Folder(getContainer());
+            AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getAnchor(getContainer(), form.getAnchorId());
+            if (anchor == null)
+                throw new NotFoundException("No recorded document state " + form.getAnchorId() + " in this folder");
+            if (form.parseMeaning() == null)
+                throw new BadRequestException("Unknown signature meaning");
+
+            TargetedMSRun run = getLatestRun(getContainer(), anchor.documentGUID());
+            return new HtmlView(DIV(
+                DOM.LK.ERRORS(errors),
+                DOM.P("Your identity is confirmed. Record your signature as " + form.parseMeaning() + " on the state of "
+                    + (run != null ? run.getFileName() : "Skyline document " + anchor.documentGUID()) + " recorded " + DateUtil.formatDateTime(getContainer(), anchor.created()) + "?"),
+                // Without an action, the form would post to this page's URL, which already has the same parameters
+                DOM.LK.FORM(at(DOM.Attribute.method, "POST", DOM.Attribute.action, new ActionURL(CompleteAuditLogSignatureAction.class, getContainer())),
+                    DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "anchorId", DOM.Attribute.value, anchor.anchorId())),
+                    DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "meaning", DOM.Attribute.value, form.parseMeaning().name())),
+                    DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "reauthToken", DOM.Attribute.value, form.getReauthToken())),
+                    PageFlowUtil.button("Record Signature").submit(true))));
+        }
+
+        @Override
+        public boolean handlePost(SignAuditLogAnchorForm form, BindException errors)
+        {
+            // The token is single-use and tied to this session, so it cannot be replayed or sent from another browser
+            User signer = AuthenticationManager.getAndClearReauthUser(getViewContext().getRequest(), form.getReauthToken(), getUser());
+            if (signer == null)
+                throw new UnauthorizedException("Your identity could not be confirmed, so nothing was signed. Please try again.");
+
+            AuditLogAnchorManager.sign(getContainer(), signer, form.getAnchorId(), form.parseMeaning());
+            _anchor = AuditLogAnchorManager.getAnchor(getContainer(), form.getAnchorId());
+            return true;
+        }
+
+        @Override
+        public URLHelper getSuccessURL(SignAuditLogAnchorForm form)
+        {
+            return new ActionURL(AuditLogAnchorsAction.class, getContainer())
+                    .addParameter("documentGUID", _anchor.documentGUID().toString());
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild("Sign Skyline Document State");
+        }
+    }
+
+    public static class SignAuditLogAnchorForm
+    {
+        private int _anchorId;
+        private String _meaning;
+        private String _reauthToken;
+
+        public int getAnchorId()
+        {
+            return _anchorId;
+        }
+
+        public void setAnchorId(int anchorId)
+        {
+            _anchorId = anchorId;
+        }
+
+        public String getMeaning()
+        {
+            return _meaning;
+        }
+
+        public void setMeaning(String meaning)
+        {
+            _meaning = meaning;
+        }
+
+        public String getReauthToken()
+        {
+            return _reauthToken;
+        }
+
+        public void setReauthToken(String reauthToken)
+        {
+            _reauthToken = reauthToken;
+        }
+
+        public @Nullable AuditLogAnchorManager.SignatureMeaning parseMeaning()
+        {
+            return Arrays.stream(AuditLogAnchorManager.SignatureMeaning.values())
+                    .filter(m -> m.name().equals(_meaning)).findFirst().orElse(null);
+        }
+    }
+
+    private static void requirePart11Folder(Container container)
+    {
+        if (!AuditLogAnchorManager.isPart11Folder(container))
+            throw new NotFoundException("This folder is not set up for 21 CFR Part 11 audit logs");
+    }
+
+    public static class DocumentGUIDForm
+    {
+        private String _documentGUID;
+
+        public String getDocumentGUID()
+        {
+            return _documentGUID;
+        }
+
+        public void setDocumentGUID(String documentGUID)
+        {
+            _documentGUID = documentGUID;
+        }
+
+        public @NotNull GUID parseDocumentGUID()
+        {
+            try
+            {
+                return new GUID(StringUtils.trimToEmpty(_documentGUID));
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new BadRequestException("documentGUID is not a valid GUID");
+            }
+        }
+    }
+
+    private static List<Map<String, Object>> signaturesJson(Container container, GUID documentGUID)
+    {
+        return AuditLogAnchorManager.getSignatures(container, documentGUID).stream().map(TargetedMSController::toJson).toList();
+    }
+
+    private static Map<String, Object> toJson(AuditLogAnchorManager.Signature signature)
+    {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put("anchorId", signature.anchorId());
+        json.put("meaning", signature.meaning().name());
+        json.put("signerDisplayName", signature.signerDisplayName());
+        User signer = UserManager.getUser(signature.signedBy());
+        json.put("signer", signer != null ? signer.getEmail() : null);
+        json.put("signedTime", signature.signed().toInstant().toString());
+        return json;
+    }
+
+    private static Map<String, Object> toJson(AuditLogAnchorManager.Anchor anchor)
+    {
+        User createdBy = UserManager.getUser(anchor.createdBy());
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("anchorId", anchor.anchorId());
+        response.put("documentGUID", anchor.documentGUID().toString());
+        response.put("headEntryHash", anchor.headEntryHash());
+        response.put("documentHash", anchor.documentHash());
+        response.put("skydHash", anchor.skydHash());
+        response.put("serverUser", createdBy != null ? createdBy.getEmail() : null);
+        response.put("serverUserDisplayName", createdBy != null ? createdBy.getFriendlyName() : null);
+        // UTC instant, so the receipt's time does not depend on the server's time zone
+        response.put("serverTime", anchor.created().toInstant().toString());
+        return response;
+    }
+
+    public static class AnchorAuditLogForm implements ApiJsonForm
+    {
+        private AuditLogAnchorManager.AnchorRequest _request;
+
+        @Override
+        public void bindJson(JSONObject json)
+        {
+            try
+            {
+                List<AuditLogAnchorManager.Entry> entries = new ArrayList<>();
+                JSONArray jsonEntries = json.getJSONArray("entries");
+                for (int i = 0; i < jsonEntries.length(); i++)
+                {
+                    JSONObject entry = jsonEntries.getJSONObject(i);
+                    String recording = entry.optString("recording", null);
+                    entries.add(new AuditLogAnchorManager.Entry(entry.getString("entryHash"), entry.optString("parentEntryHash", null),
+                            recording != null ? AuditLogAnchorManager.RecordingChange.valueOf(recording) : null));
+                }
+                _request = new AuditLogAnchorManager.AnchorRequest(
+                        new GUID(json.getString("documentGUID")),
+                        entries,
+                        json.getString("rootHash"),
+                        json.getString("documentHash"),
+                        json.optString("skydHash", null),
+                        json.getString("formatVersion"),
+                        json.getString("skylineVersion"),
+                        json.getString("clientUserName"),
+                        // UTC instant, e.g. 2026-11-24T23:41:27Z; the client's zone comes separately
+                        Date.from(Instant.parse(json.getString("clientTime"))),
+                        json.getInt("clientTimeZoneOffset"));
+            }
+            catch (JSONException | IllegalArgumentException | DateTimeParseException e)
+            {
+                throw new BadRequestException("Invalid audit log anchor: " + e.getMessage());
+            }
+        }
+
+        public AuditLogAnchorManager.AnchorRequest getRequest()
+        {
+            return _request;
+        }
+    }
+
     @RequiresPermission(InsertPermission.class)
     public class SkylineDocUploadApiAction extends MutatingApiAction<PipelinePathForm>
     {
@@ -4264,6 +4769,7 @@ public class TargetedMSController extends SpringActionController
             ApiSimpleResponse response = new ApiSimpleResponse();
             response.put("SKY_version", SkylineDocumentParser.MAX_SUPPORTED_VERSION);
             response.put("SKYD_version", SkylineBinaryParser.FORMAT_VERSION_CACHE.ordinal());
+            response.put("audit_log_version", SkylineAuditLogParser.MAX_SUPPORTED_VERSION);
             return response;
         }
     }
@@ -4287,6 +4793,14 @@ public class TargetedMSController extends SpringActionController
         bean.setForm(form);
         bean.setRun(run);
         bean.setVersionCount(TargetedMSManager.getLinkedVersions(getUser(), getContainer(), ids, ids).size());
+        // In a Part 11 folder, link the document's recorded states and their electronic signatures
+        GUID documentGUID = run.getDocumentGUID();
+        if (documentGUID != null && AuditLogAnchorManager.isPart11Folder(getContainer())
+                && AuditLogAnchorManager.getLatestAnchor(getContainer(), documentGUID) != null)
+        {
+            bean.setRecordedStatesURL(new ActionURL(AuditLogAnchorsAction.class, getContainer())
+                    .addParameter("documentGUID", documentGUID.toString()));
+        }
 
         JspView<RunDetailsBean> runSummaryView = new JspView<>("/org/labkey/targetedms/view/runSummaryView.jsp", bean);
         runSummaryView.setFrame(WebPartView.FrameType.PORTAL);
@@ -5531,6 +6045,18 @@ public class TargetedMSController extends SpringActionController
         private RunDetailsForm _form;
         private TargetedMSRun _run;
         private int _versionCount;
+        private ActionURL _recordedStatesURL;
+
+        /** @return the page of the document's 21 CFR Part 11 recorded states, or null when it has none */
+        public ActionURL getRecordedStatesURL()
+        {
+            return _recordedStatesURL;
+        }
+
+        public void setRecordedStatesURL(ActionURL recordedStatesURL)
+        {
+            _recordedStatesURL = recordedStatesURL;
+        }
 
         public RunDetailsForm getForm()
         {

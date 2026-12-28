@@ -15,22 +15,24 @@
  */
 package org.labkey.targetedms.parser.skyaudit;
 
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.User;
 import org.labkey.api.util.GUID;
 import org.labkey.targetedms.TargetedMSManager;
-import org.labkey.targetedms.TargetedMSRun;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.text.DecimalFormat;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -41,6 +43,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 
 public class AuditLogEntry
@@ -54,13 +57,19 @@ public class AuditLogEntry
     private String _formatVersion;
     private String _reason;
     private String _extraInfo;
+    /** The extra info as it is in the .skyl file, which the hash was calculated from */
+    private String _extraInfoText;
+    private String _mode;
     private String _entryHash;
     private String _parentEntryHash;
     protected GUID _documentGUID;
 
     byte[] _calculatedHashBytes;
 
+    private static final String MODE_SMALL_MOLECULES = "m";
+    private static final String MODE_MIXED = "x";
     private static final BigDecimal SEQUENTIAL_LOG_HASH_MIN_VERSION = new BigDecimal("20.21");
+    private static final BigDecimal SHA256_LOG_HASH_MIN_VERSION = new BigDecimal("26.12");
 
     public AuditLogEntry()
     {
@@ -73,24 +82,27 @@ public class AuditLogEntry
     }
 
     /**
-     * Container-scoped retrieve. Returns the entry only if its owning Skyline run lives in the supplied container,
-     * preventing callers from reading audit detail for documents in folders the user can't access. An entryId can
-     * map to more than one run when documents share an audit history, so check every match for one in the container.
+     * Container-scoped retrieve. Returns the entry only if it is in the audit log of a Skyline run in the supplied container,
+     * preventing callers from reading audit detail for documents in folders the user can't access. Only the last entry of
+     * a run's log is linked to the run, so look for a run from this entry on. Documents can share an audit history.
      */
     public static AuditLogEntry retrieve(int pEntryId, Container container)
     {
+        SQLFragment sql = new SQLFragment("WITH RECURSIVE later(EntryId, EntryHash, DocumentGUID) AS (")
+                .append("SELECT e.EntryId, e.EntryHash, e.DocumentGUID FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "e")
+                .append(" WHERE e.EntryId = ? UNION SELECT n.EntryId, n.EntryHash, n.DocumentGUID FROM ").add(pEntryId)
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "n")
+                .append(" JOIN later l ON n.ParentEntryHash = l.EntryHash AND n.DocumentGUID = l.DocumentGUID)")
+                .append(" SELECT r.Id FROM later JOIN ")
+                .append(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry(), "re").append(" ON re.AuditLogEntryId = later.EntryId JOIN ")
+                .append(TargetedMSManager.getTableInfoRuns(), "r").append(" ON r.Id = re.VersionId WHERE r.Container = ? AND r.Deleted = ?")
+                .add(container.getId()).add(false);
+        if (!new SqlSelector(TargetedMSManager.getSchema(), sql).exists())
+            return null;
+
         TableSelector sel = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLog(), new SimpleFilter(FieldKey.fromParts("EntryId"), pEntryId), null);
-        for (AuditLogEntry entry : sel.getArrayList(AuditLogEntry.class))
-        {
-            Long runId = entry.getRunId();
-            if (runId != null)
-            {
-                TargetedMSRun run = TargetedMSManager.getRun(runId);
-                if (run != null && container.equals(run.getContainer()))
-                    return entry;
-            }
-        }
-        return null;
+        return sel.getArrayList(AuditLogEntry.class).stream().findFirst().orElse(null);
     }
 
     public AuditLogTree getTreeEntry(){
@@ -101,6 +113,9 @@ public class AuditLogEntry
     }
 
     final protected List<AuditLogMessage> _allInfoMessage = new LinkedList<>();
+
+    /** The files as they are in the .skyl file. Use {@link AuditLogEntryFile#getFiles} for an entry from the database. */
+    final List<AuditLogEntryFile> _files = new LinkedList<>();
 
     public List<AuditLogMessage> getAllInfoMessage()
     {
@@ -198,8 +213,9 @@ public class AuditLogEntry
 
     public byte[] getTimezoneHashingBytes()
     {
-        DecimalFormat dd = new DecimalFormat("##.#");
-        return dd.format(_timezoneOffsetMinutes/60.).getBytes(StandardCharsets.UTF_8);
+        // Hours with all their digits, such as "5.75" for Nepal
+        BigDecimal hours = BigDecimal.valueOf(_timezoneOffsetMinutes).divide(BigDecimal.valueOf(60), 15, RoundingMode.HALF_UP);
+        return hours.stripTrailingZeros().toPlainString().getBytes(StandardCharsets.UTF_8);
     }
 
     //--------------------------------------------------------------------------------
@@ -244,6 +260,34 @@ public class AuditLogEntry
         return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
     }
 
+    /**
+     * @return the algorithm that Skyline uses for all the hashes of an audit log of the given format, including the root hash
+     */
+    public static MessageDigest createDigest(BigDecimal documentFormatVersion)
+    {
+        try
+        {
+            return MessageDigest.getInstance(documentFormatVersion.compareTo(SHA256_LOG_HASH_MIN_VERSION) >= 0 ? "SHA-256" : "SHA1");
+        }
+        catch (NoSuchAlgorithmException e)
+        {
+            throw new IllegalStateException("Couldn't find hash algorithm", e);
+        }
+    }
+
+    /**
+     * Skyline hashes every entry again when it saves an audit log in a format with other hashes, so the entries of one
+     * document have different hashes before and after it is saved by Skyline 26.12.
+     * @return true if this is the same change to the document as another entry whose hash was calculated differently
+     */
+    public boolean isRehashOf(AuditLogEntry other)
+    {
+        return getOffsetCreateTimestamp().isEqual(other.getOffsetCreateTimestamp()) &&
+                Objects.equals(_userName, other._userName) &&
+                Objects.equals(_formatVersion, other._formatVersion) &&
+                _entryHash != null && other._entryHash != null && _entryHash.length() != other._entryHash.length();
+    }
+
     /***
      * Verifies if entry hash is correct
      * @return Returns true if hash of this entry matches with calculated hash
@@ -260,40 +304,52 @@ public class AuditLogEntry
     public String calculateHash()
     {
         var utf8 = StandardCharsets.UTF_8;
-        try
+        if (_documentFormatVersion == null)
         {
-            MessageDigest digest = MessageDigest.getInstance("SHA1");
-            digest.update(_userName.getBytes(utf8));
-            if (_extraInfo != null)
-                digest.update(_extraInfo.getBytes(utf8));
-            if (_reason != null)
+            throw new IllegalStateException("Can't calculate the hash without knowing the document format version");
+        }
+
+        MessageDigest digest = createDigest(_documentFormatVersion);
+        digest.update(_userName.getBytes(utf8));
+        if (_mode != null)
+            digest.update(getModeHashingBytes());
+        if (_extraInfoText != null)
+            digest.update(_extraInfoText.getBytes(utf8));
+
+        // The reason for the entry is after the undo-redo and summary messages
+        int messageCount = 0;
+        for (AuditLogMessage msg : _allInfoMessage)
+        {
+            digest.update(msg.getHashBytes(utf8));
+            if (++messageCount == 2 && _reason != null)
                 digest.update(_reason.getBytes(utf8));
-
-            for (AuditLogMessage msg : _allInfoMessage)
-                digest.update(msg.getHashBytes(utf8));
-
-            digest.update(_formatVersion.getBytes(utf8));
-            digest.update(getTimestampHashingBytes());
-            digest.update(getTimezoneHashingBytes());
-
-            if (_documentFormatVersion == null)
-            {
-                throw new IllegalStateException("Can't calculate the hash without knowing the document format version");
-            }
-
-            if (_parentEntryHash != null && _documentFormatVersion.compareTo(SEQUENTIAL_LOG_HASH_MIN_VERSION) >= 0)
-            {
-                digest.update(Base64.getDecoder().decode(_parentEntryHash));
-            }
-
-            _calculatedHashBytes = digest.digest();
-
-            return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
         }
-        catch (NoSuchAlgorithmException e)
+
+        _files.forEach(file -> file.updateDigest(digest));
+
+        digest.update(_formatVersion.getBytes(utf8));
+        digest.update(getTimestampHashingBytes());
+        digest.update(getTimezoneHashingBytes());
+
+        if (_parentEntryHash != null && _documentFormatVersion.compareTo(SEQUENTIAL_LOG_HASH_MIN_VERSION) >= 0)
         {
-            throw new IllegalStateException("Couldn't find hash algorithm", e);
+            digest.update(Base64.getDecoder().decode(_parentEntryHash));
         }
+
+        _calculatedHashBytes = digest.digest();
+
+        return new String(Base64.getEncoder().encode(_calculatedHashBytes), StandardCharsets.US_ASCII);
+    }
+
+    /** Skyline hashes the number of the document type as a two-byte character, unless the document is proteomic */
+    private byte[] getModeHashingBytes()
+    {
+        return switch (_mode)
+        {
+            case MODE_SMALL_MOLECULES -> new byte[]{1, 0};
+            case MODE_MIXED -> new byte[]{2, 0};
+            default -> new byte[0];
+        };
     }
 
     /***
@@ -325,7 +381,23 @@ public class AuditLogEntry
             msg.setEntryId(_entryId);
             Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogMessage(), msg);
         }
+
+        int orderNumber = 0;
+        for (AuditLogEntryFile file : _files)
+        {
+            int fileId = insertFile(user, file, orderNumber++, null);
+            for (AuditLogEntryFile containedFile : file.getContainedFiles())
+                insertFile(user, containedFile, orderNumber++, fileId);
+        }
         return this;
+    }
+
+    private int insertFile(User user, AuditLogEntryFile file, int orderNumber, @Nullable Integer folderFileId)
+    {
+        file.setEntryId(_entryId);
+        file.setOrderNumber(orderNumber);
+        file.setFolderFileId(folderFileId);
+        return Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), file).getFileId();
     }
 
     /**
@@ -386,6 +458,22 @@ public class AuditLogEntry
     public void setExtraInfo(String extraInfo)
     {
         _extraInfo = extraInfo;
+    }
+
+    void setExtraInfoText(String extraInfoText)
+    {
+        _extraInfoText = extraInfoText;
+    }
+
+    /** The "mode" attribute, which is "m" for small molecules, "x" for mixed and otherwise "p" or null */
+    void setMode(String mode)
+    {
+        _mode = mode;
+    }
+
+    boolean hasSmallMolecules()
+    {
+        return MODE_SMALL_MOLECULES.equals(_mode) || MODE_MIXED.equals(_mode);
     }
 
     public void setEntryHash(String entryHash)

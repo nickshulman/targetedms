@@ -103,6 +103,7 @@
         <% if (run.getFileName() != null) { TargetedMSController.createDownloadMenu(run).render(out); } %>&nbsp;
         <a href="<%= h(versionsAction) %>"><%= h(StringUtilsLabKey.pluralize(bean.getVersionCount(), "version"))%></a>
         <% if (run.getAuditLogEntriesCount() > 0) { %><%= iconLink("edit-views-link fa fa-navicon", "Skyline Audit Log", auditLogAction) %><% } %>
+        <% if (bean.getRecordedStatesURL() != null) { %><%= iconLink("edit-views-link fa fa-certificate", "Recorded States and Signatures", bean.getRecordedStatesURL()) %><% } %>
     </div>
     &nbsp;
     <div>

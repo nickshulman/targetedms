@@ -27,6 +27,8 @@ public class AuditLogMessage
     protected String _tag;
     protected String _messageType;
     protected String _enText;
+    /** The message as it is in a .skyl file of format 26.12 or later, which the hash was calculated from */
+    protected String _text;
     protected String _reason;
 
     protected List<String> _names;
@@ -100,10 +102,8 @@ public class AuditLogMessage
     public List<String> getNames(){ return _names; }
 
     public byte[] getHashBytes(Charset cs){
-        if(_enText != null)
-            return _enText.getBytes(cs);
-        else
-            return _messageType.getBytes(cs);
+        String text = _text != null ? _text : _enText != null ? _enText : _messageType;
+        return (_reason != null ? text + _reason : text).getBytes(cs);
     }
 
     @Override

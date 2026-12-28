@@ -1604,6 +1604,60 @@
             <column columnName="ModifiedBy"/>
         </columns>
     </table>
+    <table tableName="AuditLogAnchor" tableDbType="TABLE">
+        <description>Add-only record of the Skyline audit log state the server has witnessed for a bound document (21 CFR Part 11)</description>
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="Container"/>
+            <column columnName="DocumentGUID"/>
+            <column columnName="ParentEntryHash"/>
+            <column columnName="HeadEntryHash"/>
+            <column columnName="RootHash"/>
+            <column columnName="DocumentHash"/>
+            <column columnName="SkydHash"/>
+            <column columnName="FormatVersion"/>
+            <column columnName="SkylineVersion"/>
+            <column columnName="ClientUserName"/>
+            <column columnName="ClientTime"/>
+            <column columnName="ClientTimeZoneOffset"/>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+        </columns>
+    </table>
+    <table tableName="AuditLogAnchorEntry" tableDbType="TABLE">
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="AnchorId">
+                <fk>
+                    <fkColumnName>RowId</fkColumnName>
+                    <fkTable>AuditLogAnchor</fkTable>
+                    <fkDbSchema>targetedms</fkDbSchema>
+                </fk>
+            </column>
+            <column columnName="OrderNumber"/>
+            <column columnName="DocumentGUID"/>
+            <column columnName="EntryHash"/>
+            <column columnName="ParentEntryHash"/>
+            <column columnName="RecordingChange"/>
+        </columns>
+    </table>
+    <table tableName="AuditLogAnchorSignature" tableDbType="TABLE">
+        <description>Add-only 21 CFR Part 11 electronic signatures on recorded Skyline document states</description>
+        <columns>
+            <column columnName="RowId"/>
+            <column columnName="AnchorId">
+                <fk>
+                    <fkColumnName>RowId</fkColumnName>
+                    <fkTable>AuditLogAnchor</fkTable>
+                    <fkDbSchema>targetedms</fkDbSchema>
+                </fk>
+            </column>
+            <column columnName="Meaning"/>
+            <column columnName="SignerDisplayName"/>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+        </columns>
+    </table>
     <!-- View version of the AuditLogEntry table that uses a CTE to get the VersionId/RunId for every row -->
     <table tableName="AuditLog" tableDbType="VIEW">
         <columns>
@@ -1636,6 +1690,19 @@
                 <columnTitle>Log Message</columnTitle>
             </column>
             <column columnName="Reason"/>
+        </columns>
+    </table>
+    <table tableName="AuditLogEntryFile" tableDbType="TABLE">
+        <description>Files that a change in a Skyline audit log used, such as imported peak boundaries</description>
+        <columns>
+            <column columnName="FileId"/>
+            <column columnName="EntryId"/>
+            <column columnName="OrderNumber"/>
+            <column columnName="FilePath"/>
+            <column columnName="StoredName"/>
+            <column columnName="FileSize"/>
+            <column columnName="Sha256"/>
+            <column columnName="FolderFileId"/>
         </columns>
     </table>
     <table tableName="ListDefinition" tableDbType="TABLE">

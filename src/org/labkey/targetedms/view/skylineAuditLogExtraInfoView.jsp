@@ -18,6 +18,8 @@
 <%@ page import="org.labkey.api.view.HttpView" %>
 <%@ page import="org.labkey.api.view.JspView" %>
 <%@ page import="org.labkey.targetedms.parser.skyaudit.AuditLogEntry" %>
+<%@ page import="org.labkey.targetedms.parser.skyaudit.AuditLogEntryFile" %>
+<%@ page import="java.util.List" %>
 <%@ page extends="org.labkey.api.jsp.JspBase" %>
 
 <%
@@ -32,6 +34,28 @@
         <tr><td><strong>User Name:</strong> <%= h(bean.getUserName()) %></td><td><span class="fa fa-times">&nbsp;</span></td></tr>
         <tr><td colspan="2"><strong>Entry Timestamp:</strong> <%=formatDateTime(bean.getCreateTimestamp())%></td></tr>
     </table><br/>
+    <% if (bean.getExtraInfo() != null) { %>
     <pre style="overflow: scroll; max-height: 400px"><%=h(bean.getExtraInfo()) %></pre>
+    <% } %>
+    <% List<AuditLogEntryFile> files = AuditLogEntryFile.getFiles(bean.getEntryId()); %>
+    <% if (!files.isEmpty()) { %>
+    <strong>Files:</strong>
+    <% for (AuditLogEntryFile file : files) { %>
+    <div style="margin-bottom: 6px; overflow-wrap: anywhere">
+        <%=h(file.getFilePath())%><% if (file.getFileSize() != null) { %> (<%=h(String.format("%,d", file.getFileSize()))%> bytes)<% } %>
+        <% if (file.getSha256Hex() != null) { %><br/><small>SHA-256: <%=h(file.getSha256Hex())%></small><% } %>
+        <% if (!file.getContainedFiles().isEmpty()) { %>
+        <details style="margin-left: 16px"><summary><%=h(file.getContainedFiles().size())%> files in this folder</summary>
+            <% for (AuditLogEntryFile containedFile : file.getContainedFiles()) { %>
+            <div>
+                <%=h(containedFile.getFilePath())%> (<%=h(String.format("%,d", containedFile.getFileSize()))%> bytes)
+                <br/><small>SHA-256: <%=h(containedFile.getSha256Hex())%></small>
+            </div>
+            <% } %>
+        </details>
+        <% } %>
+    </div>
+    <% } %>
+    <% } %>
     <% } %>
 </div>
