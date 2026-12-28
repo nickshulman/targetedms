@@ -47,15 +47,22 @@ public class AuditLogEntryFile
                 new SimpleFilter(FieldKey.fromParts("EntryId"), entryId), new Sort("OrderNumber")).getArrayList(AuditLogEntryFile.class);
     }
 
+    /**
+     * Adds the name and value of each attribute that the file has, as Skyline does, with a null character after each
+     * one. XML cannot hold that character, so moving text from one attribute to another always changes the hash.
+     */
     void updateDigest(MessageDigest digest)
     {
-        digest.update(_filePath.getBytes(StandardCharsets.UTF_8));
-        if (_storedName != null)
-            digest.update(_storedName.getBytes(StandardCharsets.UTF_8));
-        if (_fileSize != null)
-            digest.update(_fileSize.toString().getBytes(StandardCharsets.UTF_8));
-        if (_sha256 != null)
-            digest.update(Base64.getDecoder().decode(_sha256));
+        updateDigest(digest, "path", _filePath);
+        updateDigest(digest, "stored_name", _storedName);
+        updateDigest(digest, "size", _fileSize);
+        updateDigest(digest, "sha256", _sha256);
+    }
+
+    private static void updateDigest(MessageDigest digest, String attribute, @Nullable Object value)
+    {
+        if (value != null)
+            digest.update((attribute + '\0' + value + '\0').getBytes(StandardCharsets.UTF_8));
     }
 
     /** @return the hash the way that sha256sum and Skyline show it */
