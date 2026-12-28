@@ -1702,6 +1702,7 @@
             <column columnName="StoredName"/>
             <column columnName="FileSize"/>
             <column columnName="Sha256"/>
+            <column columnName="FolderFileId"/>
         </columns>
     </table>
     <table tableName="ListDefinition" tableDbType="TABLE">

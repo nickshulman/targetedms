@@ -44,6 +44,16 @@
     <div style="margin-bottom: 6px; overflow-wrap: anywhere">
         <%=h(file.getFilePath())%><% if (file.getFileSize() != null) { %> (<%=h(String.format("%,d", file.getFileSize()))%> bytes)<% } %>
         <% if (file.getSha256Hex() != null) { %><br/><small>SHA-256: <%=h(file.getSha256Hex())%></small><% } %>
+        <% if (!file.getContainedFiles().isEmpty()) { %>
+        <details style="margin-left: 16px"><summary><%=h(file.getContainedFiles().size())%> files in this folder</summary>
+            <% for (AuditLogEntryFile containedFile : file.getContainedFiles()) { %>
+            <div>
+                <%=h(containedFile.getFilePath())%> (<%=h(String.format("%,d", containedFile.getFileSize()))%> bytes)
+                <br/><small>SHA-256: <%=h(containedFile.getSha256Hex())%></small>
+            </div>
+            <% } %>
+        </details>
+        <% } %>
     </div>
     <% } %>
     <% } %>

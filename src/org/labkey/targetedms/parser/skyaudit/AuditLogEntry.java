@@ -15,6 +15,7 @@
  */
 package org.labkey.targetedms.parser.skyaudit;
 
+import org.jetbrains.annotations.Nullable;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
@@ -381,12 +382,22 @@ public class AuditLogEntry
             Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogMessage(), msg);
         }
 
+        int orderNumber = 0;
         for (AuditLogEntryFile file : _files)
         {
-            file.setEntryId(_entryId);
-            Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), file);
+            int fileId = insertFile(user, file, orderNumber++, null);
+            for (AuditLogEntryFile containedFile : file.getContainedFiles())
+                insertFile(user, containedFile, orderNumber++, fileId);
         }
         return this;
+    }
+
+    private int insertFile(User user, AuditLogEntryFile file, int orderNumber, @Nullable Integer folderFileId)
+    {
+        file.setEntryId(_entryId);
+        file.setOrderNumber(orderNumber);
+        file.setFolderFileId(folderFileId);
+        return Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), file).getFileId();
     }
 
     /**

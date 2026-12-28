@@ -72,6 +72,17 @@
                     <% if (file.getSha256Hex() != null) { %>&middot; <span title="<%=h(file.getSha256Hex())%>">SHA-256 <%=h(file.getSha256Hex().substring(0, 16))%>&hellip;</span><% } %>
                     <% if (file.getStoredName() != null) { %>&middot; contents in the document<% } %>
                 </span>
+                <% if (!file.getContainedFiles().isEmpty()) { %>
+                <details class="file"><summary><%=h(file.getContainedFiles().size())%> files in this folder</summary>
+                    <% for (AuditLogEntryFile containedFile : file.getContainedFiles()) { %>
+                    <div>
+                        <%=h(containedFile.getFilePath())%>
+                        <span class="file-details"><%=h(FileUtils.byteCountToDisplaySize(containedFile.getFileSize()))%>
+                            &middot; <span title="<%=h(containedFile.getSha256Hex())%>">SHA-256 <%=h(containedFile.getSha256Hex().substring(0, 16))%>&hellip;</span></span>
+                    </div>
+                    <% } %>
+                </details>
+                <% } %>
             </div>
             <% } %>
         </td>

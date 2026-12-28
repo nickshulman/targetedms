@@ -90,6 +90,7 @@ public class SkylineAuditLogParser implements AutoCloseable
     //--------- files used by the change, since format 26.13
     private static final String FILE = "file";
     private static final String FILE_PATH = "path";
+    private static final String CONTAINED_FILE_NAME = "name";
     private static final String FILE_STORED_NAME = "stored_name";
     private static final String FILE_SIZE = "size";
     private static final String FILE_SHA256 = "sha256";
@@ -265,7 +266,7 @@ public class SkylineAuditLogParser implements AutoCloseable
                             messageCount++;
                             break;
                         case FILE:
-                            result._files.add(parseFile(result._files.size()));
+                            result._files.add(parseFile());
                             break;
                         case EN_HASH:
                             result.setEntryHash(_stream.getElementText());
@@ -288,16 +289,25 @@ public class SkylineAuditLogParser implements AutoCloseable
         return !XmlUtil.isEndElement(_stream, XMLStreamReader.END_ELEMENT, AUDIT_LOG);
     }
 
-    private AuditLogEntryFile parseFile(int orderNumber) throws XMLStreamException
+    private AuditLogEntryFile parseFile() throws XMLStreamException
+    {
+        AuditLogEntryFile file = parseFileAttributes(FILE_PATH);
+        while (_stream.nextTag() == XMLStreamReader.START_ELEMENT)      // The schema allows only "contained_file"
+        {
+            file.addContainedFile(parseFileAttributes(CONTAINED_FILE_NAME));
+            _stream.nextTag();      // The schema allows no contents
+        }
+        return file;
+    }
+
+    private AuditLogEntryFile parseFileAttributes(String pathAttribute)
     {
         AuditLogEntryFile file = new AuditLogEntryFile();
-        file.setOrderNumber(orderNumber);
-        file.setFilePath(_stream.getAttributeValue(null, FILE_PATH));
+        file.setFilePath(_stream.getAttributeValue(null, pathAttribute));
         file.setStoredName(_stream.getAttributeValue(null, FILE_STORED_NAME));
         String size = _stream.getAttributeValue(null, FILE_SIZE);
         file.setFileSize(size == null ? null : Long.valueOf(size));
         file.setSha256(_stream.getAttributeValue(null, FILE_SHA256));
-        _stream.nextTag();      // The schema allows no contents
         return file;
     }
 

@@ -504,6 +504,29 @@ public class SkylineAuditLogManager
             assertEquals("I:\\Example\\OpenSWATH_SM4_iRT.csv", files.get(1).getFilePath());
         }
 
+        /** Results imported from a Waters folder. The names, sizes and hashes of the files in it are part of the entry's hash. */
+        @Test
+        public void importFilesInFolder() throws IOException, AuditLogException
+        {
+            enableHashValidation();
+            AuditLogTree entry = persistALogFile("AuditLogFiles/WatersFolder_26.13.zip", getNewRun(_docGUID));
+            List<AuditLogEntryFile> files = new LinkedList<>();
+            while (entry.iterator().hasNext())
+            {
+                entry = entry.iterator().next();
+                files.addAll(AuditLogEntryFile.getFiles(entry.getEntryId()));
+            }
+
+            // When the import started, and when it finished and the hashes were known
+            assertEquals(2, files.size());
+            assertEquals(List.of(), files.get(0).getContainedFiles());
+            AuditLogEntryFile folder = files.get(1);
+            assertEquals("I:\\Example\\Mix1_075.raw", folder.getFilePath());
+            assertEquals(100, folder.getContainedFiles().size());
+            assertEquals("_FUNC001.CMP", folder.getContainedFiles().get(0).getFilePath());
+            assertEquals(folder.getFileSize().longValue(), folder.getContainedFiles().stream().mapToLong(AuditLogEntryFile::getFileSize).sum());
+        }
+
         @Test
         public void rejectTamperedMessageText() throws IOException
         {
