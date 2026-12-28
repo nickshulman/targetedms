@@ -16,14 +16,15 @@
 package org.labkey.targetedms.parser.skyaudit;
 
 import org.labkey.api.data.Container;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.SqlSelector;
 import org.labkey.api.data.Table;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.User;
 import org.labkey.api.util.GUID;
 import org.labkey.targetedms.TargetedMSManager;
-import org.labkey.targetedms.TargetedMSRun;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -80,24 +81,27 @@ public class AuditLogEntry
     }
 
     /**
-     * Container-scoped retrieve. Returns the entry only if its owning Skyline run lives in the supplied container,
-     * preventing callers from reading audit detail for documents in folders the user can't access. An entryId can
-     * map to more than one run when documents share an audit history, so check every match for one in the container.
+     * Container-scoped retrieve. Returns the entry only if it is in the audit log of a Skyline run in the supplied container,
+     * preventing callers from reading audit detail for documents in folders the user can't access. Only the last entry of
+     * a run's log is linked to the run, so look for a run from this entry on. Documents can share an audit history.
      */
     public static AuditLogEntry retrieve(int pEntryId, Container container)
     {
+        SQLFragment sql = new SQLFragment("WITH RECURSIVE later(EntryId, EntryHash, DocumentGUID) AS (")
+                .append("SELECT e.EntryId, e.EntryHash, e.DocumentGUID FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "e")
+                .append(" WHERE e.EntryId = ? UNION SELECT n.EntryId, n.EntryHash, n.DocumentGUID FROM ").add(pEntryId)
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "n")
+                .append(" JOIN later l ON n.ParentEntryHash = l.EntryHash AND n.DocumentGUID = l.DocumentGUID)")
+                .append(" SELECT r.Id FROM later JOIN ")
+                .append(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry(), "re").append(" ON re.AuditLogEntryId = later.EntryId JOIN ")
+                .append(TargetedMSManager.getTableInfoRuns(), "r").append(" ON r.Id = re.VersionId WHERE r.Container = ? AND r.Deleted = ?")
+                .add(container.getId()).add(false);
+        if (!new SqlSelector(TargetedMSManager.getSchema(), sql).exists())
+            return null;
+
         TableSelector sel = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLog(), new SimpleFilter(FieldKey.fromParts("EntryId"), pEntryId), null);
-        for (AuditLogEntry entry : sel.getArrayList(AuditLogEntry.class))
-        {
-            Long runId = entry.getRunId();
-            if (runId != null)
-            {
-                TargetedMSRun run = TargetedMSManager.getRun(runId);
-                if (run != null && container.equals(run.getContainer()))
-                    return entry;
-            }
-        }
-        return null;
+        return sel.getArrayList(AuditLogEntry.class).stream().findFirst().orElse(null);
     }
 
     public AuditLogTree getTreeEntry(){

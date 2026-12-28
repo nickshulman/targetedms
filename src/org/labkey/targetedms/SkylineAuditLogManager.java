@@ -469,6 +469,22 @@ public class SkylineAuditLogManager
         }
 
         /** An assay library import which used two files. Their names, sizes and hashes are part of the entry's hash. */
+        /** Only the last entry is linked to the run, but the user can see the details of each entry. */
+        @Test
+        public void retrieveEntriesInFolder() throws IOException, AuditLogException
+        {
+            AuditLogTree entry = persistALogFile("AuditLogFiles/AssayLibrary_26.13.zip", getNewRun(_docGUID));
+            int count = 0;
+            while (entry.iterator().hasNext())
+            {
+                entry = entry.iterator().next();
+                count++;
+                assertNotNull(AuditLogEntry.retrieve(entry.getEntryId(), _container));
+                assertNull(AuditLogEntry.retrieve(entry.getEntryId(), _container2));
+            }
+            assertEquals(2, count);
+        }
+
         @Test
         public void importFiles() throws IOException, AuditLogException
         {
