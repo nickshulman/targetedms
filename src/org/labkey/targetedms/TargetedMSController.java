@@ -4268,6 +4268,140 @@ public class TargetedMSController extends SpringActionController
         }
     }
 
+    /** A recorded state of a Skyline document, as shown on the pages for 21 CFR Part 11 */
+    public record RecordedState(Container container, User user, AuditLogAnchorManager.Anchor anchor,
+                                List<AuditLogAnchorManager.RecordedEntry> entries,
+                                List<AuditLogAnchorManager.RecordingChange> recordingChanges,
+                                List<AuditLogAnchorManager.Signature> signatures)
+    {
+        public String recordedBy()
+        {
+            User recordedBy = UserManager.getUser(anchor.createdBy());
+            return recordedBy != null ? recordedBy.getDisplayName(user) : String.valueOf(anchor.createdBy());
+        }
+
+        public ActionURL detailsURL()
+        {
+            return new ActionURL(AuditLogAnchorAction.class, container).addParameter("anchorId", anchor.anchorId());
+        }
+
+        public ActionURL signURL()
+        {
+            return new ActionURL(SignAuditLogAnchorAction.class, container).addParameter("anchorId", anchor.anchorId());
+        }
+
+        /** The latest changes, newest first, and how many others there are */
+        public List<String> summaries(int maxCount)
+        {
+            List<String> summaries = new ArrayList<>(entries.reversed().stream().map(AuditLogAnchorManager.RecordedEntry::message)
+                    .filter(Objects::nonNull).limit(maxCount).toList());
+            int others = entries.size() - summaries.size();
+            if (others > 0)
+                summaries.add(summaries.isEmpty() ? StringUtilsLabKey.pluralize(others, "change") : "and " + others + " more");
+            return summaries;
+        }
+
+        /**
+         * Describes the recording changes in a recorded state's new entries. A stop means the entries after it, up to
+         * the next start, were made while no Panorama folder recorded the document's saves.
+         */
+        public @Nullable String recordingNote()
+        {
+            if (recordingChanges.contains(AuditLogAnchorManager.RecordingChange.stopped))
+                return "Recording stopped and later resumed: this state includes changes saved while the document was not recorded";
+            if (recordingChanges.contains(AuditLogAnchorManager.RecordingChange.started))
+                return "Recording started";
+            return null;
+        }
+    }
+
+    /** @param run the latest version of the document in the folder, or null if none was uploaded */
+    public record AuditLogAnchorsBean(GUID documentGUID, @Nullable TargetedMSRun run, List<RecordedState> states, boolean canSign)
+    {
+        public ActionURL runURL()
+        {
+            return getRunURL(run);
+        }
+
+        public @Nullable RecordedState signedState()
+        {
+            return states.stream().filter(state -> !state.signatures().isEmpty()).findFirst().orElse(null);
+        }
+
+        public boolean latestIsSigned()
+        {
+            AuditLogAnchorManager.Anchor latest = states.getFirst().anchor();
+            return states.stream().anyMatch(state -> !state.signatures().isEmpty() &&
+                    state.anchor().headEntryHash().equals(latest.headEntryHash()) &&
+                    state.anchor().documentHash().equals(latest.documentHash()));
+        }
+    }
+
+    public record AuditLogAnchorBean(RecordedState state, @Nullable TargetedMSRun run,
+                                     List<AuditLogAnchorManager.RecordedEntry> entries, boolean signing, boolean canSign)
+    {
+        public ActionURL runURL()
+        {
+            return getRunURL(run);
+        }
+
+        public ActionURL historyURL()
+        {
+            return new ActionURL(AuditLogAnchorsAction.class, state.container())
+                    .addParameter("documentGUID", state.anchor().documentGUID().toString());
+        }
+    }
+
+    private static ActionURL getRunURL(TargetedMSRun run)
+    {
+        return getShowRunURL(run.getContainer(), run.getId());
+    }
+
+    private static @Nullable TargetedMSRun getLatestRun(Container container, GUID documentGUID)
+    {
+        SimpleFilter filter = SimpleFilter.createContainerFilter(container);
+        filter.addCondition(FieldKey.fromParts("DocumentGUID"), documentGUID.toString());
+        filter.addCondition(FieldKey.fromParts("Deleted"), false);
+        return new TableSelector(TargetedMSManager.getTableInfoRuns(), filter, new Sort("-Id"))
+                .setMaxRows(1).getArrayList(TargetedMSRun.class).stream().findFirst().orElse(null);
+    }
+
+    /** @return the document's recorded states in this folder, newest first */
+    private static List<RecordedState> getRecordedStates(Container container, User user, GUID documentGUID)
+    {
+        Map<Integer, List<AuditLogAnchorManager.Signature>> signatures = AuditLogAnchorManager.getSignatures(container, documentGUID)
+                .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.Signature::anchorId));
+        Map<Integer, List<AuditLogAnchorManager.RecordingChange>> recordingChanges =
+                AuditLogAnchorManager.getRecordingChanges(container, documentGUID);
+        Map<Integer, List<AuditLogAnchorManager.RecordedEntry>> entries = AuditLogAnchorManager.getRecordedEntries(container, documentGUID)
+                .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.RecordedEntry::anchorId));
+        return AuditLogAnchorManager.getAnchors(container, documentGUID).stream().map(anchor -> new RecordedState(container, user, anchor,
+                entries.getOrDefault(anchor.anchorId(), List.of()),
+                recordingChanges.getOrDefault(anchor.anchorId(), List.of()),
+                signatures.getOrDefault(anchor.anchorId(), List.of()))).toList();
+    }
+
+    private static ModelAndView getAnchorView(Container container, User user, int anchorId, boolean signing, BindException errors)
+    {
+        requirePart11Folder(container);
+        AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getAnchor(container, anchorId);
+        if (anchor == null)
+            throw new NotFoundException("No recorded document state " + anchorId + " in this folder");
+
+        List<RecordedState> states = getRecordedStates(container, user, anchor.documentGUID());
+        RecordedState state = states.stream().filter(s -> s.anchor().anchorId() == anchorId).findFirst().orElseThrow();
+        List<AuditLogAnchorManager.RecordedEntry> entries = state.entries();
+        if (signing)
+        {
+            entries = AuditLogAnchorManager.getEntriesToSign(anchor, states.stream().map(RecordedState::anchor).toList(),
+                    states.stream().filter(s -> !s.signatures().isEmpty()).map(s -> s.anchor().anchorId()).collect(Collectors.toSet()),
+                    states.reversed().stream().flatMap(s -> s.entries().stream()).toList());
+        }
+        return new JspView<>("/org/labkey/targetedms/view/auditLogAnchor.jsp", new AuditLogAnchorBean(state,
+                getLatestRun(container, anchor.documentGUID()), entries.reversed(), signing,
+                container.hasPermission(user, InsertPermission.class)), errors);
+    }
+
     /** History of a Skyline document's recorded states in a Part 11 folder, with their electronic signatures. */
     @RequiresPermission(ReadPermission.class)
     public static class AuditLogAnchorsAction extends SimpleViewAction<DocumentGUIDForm>
@@ -4277,54 +4411,35 @@ public class TargetedMSController extends SpringActionController
         {
             requirePart11Folder(getContainer());
             GUID documentGUID = form.parseDocumentGUID();
-            List<AuditLogAnchorManager.Anchor> anchors = AuditLogAnchorManager.getAnchors(getContainer(), documentGUID);
-            if (anchors.isEmpty())
+            List<RecordedState> states = getRecordedStates(getContainer(), getUser(), documentGUID);
+            if (states.isEmpty())
                 throw new NotFoundException("No recorded states for this Skyline document in this folder");
 
-            Map<Integer, List<AuditLogAnchorManager.Signature>> signatures = AuditLogAnchorManager.getSignatures(getContainer(), documentGUID)
-                    .stream().collect(Collectors.groupingBy(AuditLogAnchorManager.Signature::anchorId));
-            Map<Integer, List<AuditLogAnchorManager.RecordingChange>> recordingChanges =
-                    AuditLogAnchorManager.getRecordingChanges(getContainer(), documentGUID);
-            boolean canSign = getContainer().hasPermission(getUser(), InsertPermission.class);
-
-            List<Renderable> rows = new ArrayList<>();
-            for (AuditLogAnchorManager.Anchor anchor : anchors)
-            {
-                User recordedBy = UserManager.getUser(anchor.createdBy());
-                rows.add(TR(
-                    TD(DateUtil.formatDateTime(getContainer(), anchor.created())),
-                    TD(recordedBy != null ? recordedBy.getDisplayName(getUser()) : String.valueOf(anchor.createdBy())),
-                    TD(anchor.headEntryHash()),
-                    TD(anchor.documentHash()),
-                    TD(recordingGapNote(recordingChanges.getOrDefault(anchor.anchorId(), List.of()))),
-                    TD(signatures.getOrDefault(anchor.anchorId(), List.of()).stream()
-                        .map(s -> DIV(s.meaning() + " by " + s.signerDisplayName() + " on " + DateUtil.formatDateTime(getContainer(), s.signed())))),
-                    TD(canSign ? PageFlowUtil.link("Sign", new ActionURL(SignAuditLogAnchorAction.class, getContainer())
-                        .addParameter("anchorId", anchor.anchorId())) : null)));
-            }
-            return new HtmlView(DOM.TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
-                TR(DOM.TH("Recorded"), DOM.TH("Recorded by"), DOM.TH("Audit log head"), DOM.TH("Document hash"),
-                    DOM.TH("Recording"), DOM.TH("Signatures"), DOM.TH("")),
-                rows));
-        }
-
-        /**
-         * Describes the recording changes in a recorded state's new entries. A stop means the entries after it, up to
-         * the next start, were made while no Panorama folder recorded the document's saves.
-         */
-        private static @Nullable String recordingGapNote(List<AuditLogAnchorManager.RecordingChange> changes)
-        {
-            if (changes.contains(AuditLogAnchorManager.RecordingChange.stopped))
-                return "Recording stopped and later resumed: this state includes changes saved while the document was not recorded";
-            if (changes.contains(AuditLogAnchorManager.RecordingChange.started))
-                return "Recording started";
-            return null;
+            return new JspView<>("/org/labkey/targetedms/view/auditLogAnchors.jsp", new AuditLogAnchorsBean(documentGUID,
+                    getLatestRun(getContainer(), documentGUID), states, getContainer().hasPermission(getUser(), InsertPermission.class)));
         }
 
         @Override
         public void addNavTrail(NavTree root)
         {
-            root.addChild("Skyline Document Audit Log States");
+            root.addChild("Recorded States and Signatures");
+        }
+    }
+
+    /** One recorded state of a Skyline document: the changes in it, the files they used, and its signatures. */
+    @RequiresPermission(ReadPermission.class)
+    public static class AuditLogAnchorAction extends SimpleViewAction<SignAuditLogAnchorForm>
+    {
+        @Override
+        public ModelAndView getView(SignAuditLogAnchorForm form, BindException errors)
+        {
+            return getAnchorView(getContainer(), getUser(), form.getAnchorId(), false, errors);
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild("Recorded State");
         }
     }
 
@@ -4347,26 +4462,7 @@ public class TargetedMSController extends SpringActionController
         @Override
         public ModelAndView getView(SignAuditLogAnchorForm form, boolean reshow, BindException errors)
         {
-            requirePart11Folder(getContainer());
-            AuditLogAnchorManager.Anchor anchor = AuditLogAnchorManager.getAnchor(getContainer(), form.getAnchorId());
-            if (anchor == null)
-                throw new NotFoundException("No recorded document state " + form.getAnchorId() + " in this folder");
-
-            return new HtmlView(DIV(
-                DOM.LK.ERRORS(errors),
-                DOM.P("You are signing this recorded state of a Skyline document:"),
-                DOM.TABLE(
-                    TR(TD("Document"), TD(anchor.documentGUID().toString())),
-                    TR(TD("Audit log head"), TD(anchor.headEntryHash())),
-                    TR(TD("Document hash"), TD(anchor.documentHash())),
-                    TR(TD("Recorded"), TD(DateUtil.formatDateTime(getContainer(), anchor.created())))),
-                DOM.P("Your signature records your name, the meaning below and the time. You will be asked to confirm your identity before it is recorded."),
-                DOM.LK.FORM(at(DOM.Attribute.method, "POST"),
-                    DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "anchorId", DOM.Attribute.value, anchor.anchorId())),
-                    DOM.LABEL("Meaning ", DOM.SELECT(at(DOM.Attribute.name, "meaning"),
-                        Arrays.stream(AuditLogAnchorManager.SignatureMeaning.values()).map(m -> DOM.OPTION(m.name())))),
-                    " ",
-                    PageFlowUtil.button("Sign").submit(true))));
+            return getAnchorView(getContainer(), getUser(), form.getAnchorId(), true, errors);
         }
 
         @Override
@@ -4436,11 +4532,13 @@ public class TargetedMSController extends SpringActionController
             if (form.parseMeaning() == null)
                 throw new BadRequestException("Unknown signature meaning");
 
+            TargetedMSRun run = getLatestRun(getContainer(), anchor.documentGUID());
             return new HtmlView(DIV(
                 DOM.LK.ERRORS(errors),
-                DOM.P("Your identity is confirmed. Record your signature as " + form.parseMeaning() + " on the state of Skyline document "
-                    + anchor.documentGUID() + " recorded " + DateUtil.formatDateTime(getContainer(), anchor.created()) + "?"),
-                DOM.LK.FORM(at(DOM.Attribute.method, "POST"),
+                DOM.P("Your identity is confirmed. Record your signature as " + form.parseMeaning() + " on the state of "
+                    + (run != null ? run.getFileName() : "Skyline document " + anchor.documentGUID()) + " recorded " + DateUtil.formatDateTime(getContainer(), anchor.created()) + "?"),
+                // Without an action, the form would post to this page's URL, which already has the same parameters
+                DOM.LK.FORM(at(DOM.Attribute.method, "POST", DOM.Attribute.action, new ActionURL(CompleteAuditLogSignatureAction.class, getContainer())),
                     DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "anchorId", DOM.Attribute.value, anchor.anchorId())),
                     DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "meaning", DOM.Attribute.value, form.parseMeaning().name())),
                     DOM.INPUT(at(DOM.Attribute.type, "hidden", DOM.Attribute.name, "reauthToken", DOM.Attribute.value, form.getReauthToken())),

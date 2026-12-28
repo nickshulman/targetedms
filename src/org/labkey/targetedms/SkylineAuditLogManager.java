@@ -43,6 +43,7 @@ import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.util.logging.LogHelper;
 import org.labkey.targetedms.parser.skyaudit.AuditLogEntry;
+import org.labkey.targetedms.parser.skyaudit.AuditLogEntryFile;
 import org.labkey.targetedms.parser.skyaudit.AuditLogException;
 import org.labkey.targetedms.parser.skyaudit.AuditLogParsingException;
 import org.labkey.targetedms.parser.skyaudit.AuditLogTree;
@@ -389,6 +390,7 @@ public class SkylineAuditLogManager
                 runAuditLogFilter.addCondition(new SimpleFilter.InClause(FieldKey.fromParts("AuditLogEntryId"), deleteEntryIds));
                 Table.delete(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry(), runAuditLogFilter);
                 Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogMessage(), entryFilter);
+                Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), entryFilter);
                 Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), entryFilter);
             }
             else
@@ -464,6 +466,26 @@ public class SkylineAuditLogManager
         public void validateMessageTextHash() throws IOException, AuditLogException
         {
             validateHashIntegrity("AuditLogFiles/MethodEdit_v1_26.12.zip");
+        }
+
+        /** An assay library import which used two files. Their names, sizes and hashes are part of the entry's hash. */
+        @Test
+        public void importFiles() throws IOException, AuditLogException
+        {
+            enableHashValidation();
+            AuditLogTree tree = persistALogFile("AuditLogFiles/AssayLibrary_26.13.zip", getNewRun(_docGUID));
+            assertEquals(3, tree.getTreeSize());
+            AuditLogTree lastEntry = tree;
+            while (lastEntry.iterator().hasNext())
+                lastEntry = lastEntry.iterator().next();
+
+            List<AuditLogEntryFile> files = AuditLogEntryFile.getFiles(lastEntry.getEntryId());
+            assertEquals(2, files.size());
+            assertEquals("I:\\Example\\OpenSWATH_SM4_NoError.csv", files.get(0).getFilePath());
+            assertEquals("8d8f9a3738e92f93-OpenSWATH_SM4_NoError.csv", files.get(0).getStoredName());
+            assertEquals(Long.valueOf(236450), files.get(0).getFileSize());
+            assertTrue(files.get(0).getSha256Hex().startsWith("8d8f9a3738e92f93"));
+            assertEquals("I:\\Example\\OpenSWATH_SM4_iRT.csv", files.get(1).getFilePath());
         }
 
         @Test

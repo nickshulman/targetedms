@@ -15,6 +15,7 @@
  */
 package org.labkey.targetedms;
 
+import org.apache.logging.log4j.LogManager;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -24,7 +25,9 @@ import org.labkey.api.data.ContainerManager;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.Sort;
 import org.labkey.api.data.SqlExecutor;
+import org.labkey.api.data.Table;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.module.ModuleLoader;
 import org.labkey.api.query.FieldKey;
@@ -33,19 +36,25 @@ import org.labkey.api.util.GUID;
 import org.labkey.api.util.JunitUtil;
 import org.labkey.api.util.TestContext;
 import org.labkey.api.view.BadRequestException;
+import org.labkey.targetedms.AuditLogAnchorManager.Anchor;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorReceipt;
 import org.labkey.targetedms.AuditLogAnchorManager.AnchorRequest;
 import org.labkey.targetedms.AuditLogAnchorManager.Entry;
+import org.labkey.targetedms.AuditLogAnchorManager.RecordedEntry;
 import org.labkey.targetedms.AuditLogAnchorManager.RecordingChange;
 import org.labkey.targetedms.AuditLogAnchorManager.Signature;
 import org.labkey.targetedms.AuditLogAnchorManager.SignatureMeaning;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogSecurityManager.INTEGRITY_LEVEL;
+import org.labkey.targetedms.parser.skyaudit.UnitTestUtil;
 import org.springframework.dao.DataAccessException;
 
+import java.io.File;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The audit log anchor tables are the Part 11 record that a document's audit log reached a given state. The database
@@ -74,6 +83,7 @@ public class AuditLogAnchorTest extends Assert
     public void tearDown()
     {
         purge();
+        UnitTestUtil.cleanupDatabase(DOC_GUID);
     }
 
     @Test
@@ -268,6 +278,61 @@ public class AuditLogAnchorTest extends Assert
         assertEquals(List.of(RecordingChange.started), changes.get(first.anchor().anchorId()));
         assertEquals(List.of(RecordingChange.stopped, RecordingChange.started), changes.get(resumed.anchor().anchorId()));
         assertTrue(AuditLogAnchorManager.getRecordingChanges(_otherContainer, DOC_GUID).isEmpty());
+    }
+
+    @Test
+    public void signerSeesChangesSinceLastSignature()
+    {
+        int signed = anchor("A", "B").anchor().anchorId();
+        AuditLogAnchorManager.sign(_container, _user, signed, SignatureMeaning.Reviewed);
+        anchor("A", "B", "C");
+        // C is undone and replaced by D and E
+        anchor("A", "B", "D", "E");
+        List<RecordedEntry> entries = AuditLogAnchorManager.getRecordedEntries(_container, DOC_GUID);
+        assertEquals(List.of("A", "B", "C", "D", "E"), entries.stream().map(RecordedEntry::entryHash).toList());
+        // The document was not uploaded, so the server does not know what the entries say
+        assertTrue(entries.stream().allMatch(entry -> entry.entryId() == null && entry.message() == null));
+
+        List<Anchor> anchors = AuditLogAnchorManager.getAnchors(_container, DOC_GUID);
+        assertEquals(List.of("D", "E"), entriesToSign(anchors.getFirst(), anchors, Set.of(signed), entries));
+        assertEquals(List.of("A", "B"), entriesToSign(anchors.getLast(), anchors, Set.of(signed), entries));
+        assertEquals(List.of("A", "B", "D", "E"), entriesToSign(anchors.getFirst(), anchors, Set.of(), entries));
+    }
+
+    @Test
+    public void signerSeesEntriesOfUploadedDocument() throws Exception
+    {
+        importSampleLog(_otherContainer);
+        List<String> hashes = new TableSelector(TargetedMSManager.getTableInfoSkylineAuditLogEntry().getColumn("EntryHash"),
+                new SimpleFilter(FieldKey.fromParts("DocumentGUID"), DOC_GUID.toString()), new Sort("EntryId")).getArrayList(String.class);
+        anchor(hashes.toArray(String[]::new));
+        // The signer might not be able to read the folder that the document was uploaded to
+        assertTrue(AuditLogAnchorManager.getRecordedEntries(_container, DOC_GUID).stream().allMatch(entry -> entry.message() == null));
+
+        importSampleLog(_container);
+        List<RecordedEntry> entries = AuditLogAnchorManager.getRecordedEntries(_container, DOC_GUID);
+        assertEquals(2, entries.size());
+        // The log has the local time and its offset
+        assertEquals(OffsetDateTime.parse("2026-12-28T10:08:58-08:00").toInstant(), entries.getFirst().time().toInstant());
+        assertEquals("SKYLINE-TEST\\skyline", entries.getLast().userName());
+        assertNotNull(entries.getLast().message());
+        assertEquals(2, entries.getLast().files().size());
+    }
+
+    private void importSampleLog(Container container) throws Exception
+    {
+        TargetedMSRun run = new TargetedMSRun();
+        run.setContainer(container);
+        run.setDocumentGUID(DOC_GUID);
+        Table.insert(_user, TargetedMSManager.getTableInfoRuns(), run);
+        File logFile = UnitTestUtil.extractLogFromZip(UnitTestUtil.getSampleDataFile("AuditLogFiles/AssayLibrary_26.13.zip"),
+                LogManager.getLogger(AuditLogAnchorTest.class));
+        new SkylineAuditLogManager(container, null).importAuditLogFile(_user, logFile, DOC_GUID, run);
+    }
+
+    private static List<String> entriesToSign(Anchor anchor, List<Anchor> anchors, Set<Integer> signedAnchorIds, List<RecordedEntry> entries)
+    {
+        return AuditLogAnchorManager.getEntriesToSign(anchor, anchors, signedAnchorIds, entries).stream().map(RecordedEntry::entryHash).toList();
     }
 
     @Test

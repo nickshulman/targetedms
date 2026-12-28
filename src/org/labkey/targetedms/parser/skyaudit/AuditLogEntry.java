@@ -109,6 +109,9 @@ public class AuditLogEntry
 
     final protected List<AuditLogMessage> _allInfoMessage = new LinkedList<>();
 
+    /** The files as they are in the .skyl file. Use {@link AuditLogEntryFile#getFiles} for an entry from the database. */
+    final List<AuditLogEntryFile> _files = new LinkedList<>();
+
     public List<AuditLogMessage> getAllInfoMessage()
     {
         return _allInfoMessage;
@@ -317,6 +320,8 @@ public class AuditLogEntry
                 digest.update(_reason.getBytes(utf8));
         }
 
+        _files.forEach(file -> file.updateDigest(digest));
+
         digest.update(_formatVersion.getBytes(utf8));
         digest.update(getTimestampHashingBytes());
         digest.update(getTimezoneHashingBytes());
@@ -370,6 +375,12 @@ public class AuditLogEntry
         {
             msg.setEntryId(_entryId);
             Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogMessage(), msg);
+        }
+
+        for (AuditLogEntryFile file : _files)
+        {
+            file.setEntryId(_entryId);
+            Table.insert(user, TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), file);
         }
         return this;
     }

@@ -87,12 +87,18 @@ public class SkylineAuditLogParser implements AutoCloseable
     private static final String MESSAGE_REASON = "reason";
     //--------- log message and extra info since format 26.12
     private static final String TEXT = "text";
+    //--------- files used by the change, since format 26.13
+    private static final String FILE = "file";
+    private static final String FILE_PATH = "path";
+    private static final String FILE_STORED_NAME = "stored_name";
+    private static final String FILE_SIZE = "size";
+    private static final String FILE_SHA256 = "sha256";
 
     /** The latest format of audit log that this can read. Skyline does not upload a later one. */
-    public static final BigDecimal MAX_SUPPORTED_VERSION = new BigDecimal("26.12");
+    public static final BigDecimal MAX_SUPPORTED_VERSION = new BigDecimal("26.13");
 
     private static final String SCHEMA_FILE = "schemas/Skyl.xsd";
-    private static final String MESSAGE_TEXT_SCHEMA_FILE = "schemas/Skyl_26.12.xsd";
+    private static final String MESSAGE_TEXT_SCHEMA_FILE = "schemas/Skyl_26.13.xsd";
     private static final BigDecimal MESSAGE_TEXT_MIN_VERSION = new BigDecimal("26.12");
 
     private final File _file;
@@ -258,6 +264,9 @@ public class SkylineAuditLogParser implements AutoCloseable
                             result._allInfoMessage.add(msg);
                             messageCount++;
                             break;
+                        case FILE:
+                            result._files.add(parseFile(result._files.size()));
+                            break;
                         case EN_HASH:
                             result.setEntryHash(_stream.getElementText());
                             break;
@@ -277,6 +286,19 @@ public class SkylineAuditLogParser implements AutoCloseable
     public boolean hasNextEntry()
     {
         return !XmlUtil.isEndElement(_stream, XMLStreamReader.END_ELEMENT, AUDIT_LOG);
+    }
+
+    private AuditLogEntryFile parseFile(int orderNumber) throws XMLStreamException
+    {
+        AuditLogEntryFile file = new AuditLogEntryFile();
+        file.setOrderNumber(orderNumber);
+        file.setFilePath(_stream.getAttributeValue(null, FILE_PATH));
+        file.setStoredName(_stream.getAttributeValue(null, FILE_STORED_NAME));
+        String size = _stream.getAttributeValue(null, FILE_SIZE);
+        file.setFileSize(size == null ? null : Long.valueOf(size));
+        file.setSha256(_stream.getAttributeValue(null, FILE_SHA256));
+        _stream.nextTag();      // The schema allows no contents
+        return file;
     }
 
     private void parseExtraInfo(AuditLogEntry entry) throws XMLStreamException

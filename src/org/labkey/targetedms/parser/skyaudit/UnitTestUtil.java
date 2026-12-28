@@ -104,6 +104,7 @@ public class UnitTestUtil
         messageDeleteFilter.addInClause(FieldKey.fromParts("entryId"), recordIds);
 
         Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogMessage(), messageDeleteFilter);
+        Table.delete(TargetedMSManager.getTableInfoSkylineAuditLogEntryFile(), messageDeleteFilter);
 
         //deleting the run entries
         SQLFragment sqlDeleteRunEntries = new SQLFragment("DELETE FROM ").append(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry());

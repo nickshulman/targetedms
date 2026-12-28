@@ -31,13 +31,19 @@ import org.labkey.api.query.FieldKey;
 import org.labkey.api.security.User;
 import org.labkey.api.util.GUID;
 import org.labkey.api.view.BadRequestException;
+import org.labkey.targetedms.parser.skyaudit.AuditLogEntry;
+import org.labkey.targetedms.parser.skyaudit.AuditLogEntryFile;
 import org.labkey.targetedms.parser.skyaudit.SkylineAuditLogSecurityManager;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Records Skyline audit log anchors: the server's witness that a document's audit log reached a given state
@@ -200,6 +206,86 @@ public class AuditLogAnchorManager
                 changes.computeIfAbsent(((Number) row.get("AnchorId")).intValue(), id -> new ArrayList<>())
                         .add(RecordingChange.valueOf((String) row.get("RecordingChange"))));
         return changes;
+    }
+
+    /**
+     * An audit log entry recorded by an anchor. What the entry says is known only if a version of the document that has
+     * the entry was uploaded to this folder; otherwise {@code entryId} and what follows it is null.
+     */
+    public record RecordedEntry(int anchorId, @NotNull String entryHash, @Nullable String parentEntryHash,
+                                @Nullable Integer entryId, @Nullable Date time, @Nullable String userName,
+                                @Nullable String message, @Nullable String reason, @NotNull List<AuditLogEntryFile> files) {}
+
+    /** @return the entries recorded by the document's anchors in this folder, oldest first. */
+    public static @NotNull List<RecordedEntry> getRecordedEntries(@NotNull Container container, @NotNull GUID documentGUID)
+    {
+        // The audit logs of the versions in this folder, each from its last entry back to the first. Versions in other
+        // folders are left out because the user might not be able to read them.
+        SQLFragment sql = new SQLFragment("WITH RECURSIVE uploaded(EntryId, EntryHash, ParentEntryHash) AS (")
+                .append("SELECT e.EntryId, e.EntryHash, e.ParentEntryHash FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "e")
+                .append(" JOIN ").append(TargetedMSManager.getTableInfoSkylineRunAuditLogEntry(), "re").append(" ON re.AuditLogEntryId = e.EntryId")
+                .append(" JOIN ").append(TargetedMSManager.getTableInfoRuns(), "r").append(" ON r.Id = re.VersionId")
+                .append(" WHERE e.DocumentGUID = ? AND r.Container = ? AND r.Deleted = ?")
+                .add(documentGUID.toString()).add(container.getId()).add(false)
+                .append(" UNION SELECT p.EntryId, p.EntryHash, p.ParentEntryHash FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "p")
+                .append(" JOIN uploaded u ON p.EntryHash = u.ParentEntryHash WHERE p.DocumentGUID = ?)")
+                .add(documentGUID.toString())
+                .append(" SELECT ae.AnchorId, ae.EntryHash, ae.ParentEntryHash, e.EntryId, e.CreateTimestamp, e.TimezoneOffset, e.UserName, m.EnText, e.Reason FROM ")
+                .append(TargetedMSManager.getTableInfoSkylineAuditLogAnchorEntry(), "ae")
+                .append(" JOIN ").append(TargetedMSManager.getTableInfoSkylineAuditLogAnchor(), "a").append(" ON ae.AnchorId = a.RowId")
+                .append(" LEFT JOIN uploaded u ON u.EntryHash = ae.EntryHash")
+                .append(" LEFT JOIN ").append(TargetedMSManager.getTableInfoSkylineAuditLogEntry(), "e").append(" ON e.EntryId = u.EntryId")
+                .append(" LEFT JOIN ").append(TargetedMSManager.getTableInfoSkylineAuditLogMessage(), "m")
+                .append(" ON m.EntryId = e.EntryId AND m.OrderNumber = 0")
+                .append(" WHERE a.Container = ? AND a.DocumentGUID = ? ORDER BY ae.AnchorId, ae.OrderNumber")
+                .add(container.getId()).add(documentGUID.toString());
+        List<RecordedEntry> entries = new ArrayList<>();
+        new SqlSelector(TargetedMSManager.getSchema(), sql).forEachMap(row -> {
+            Integer entryId = row.get("EntryId") instanceof Number id ? id.intValue() : null;
+            entries.add(new RecordedEntry(((Number) row.get("AnchorId")).intValue(), (String) row.get("EntryHash"),
+                    (String) row.get("ParentEntryHash"), entryId, getEntryTime(row), (String) row.get("UserName"),
+                    (String) row.get("EnText"), (String) row.get("Reason"),
+                    entryId != null ? AuditLogEntryFile.getFiles(entryId) : List.of()));
+        });
+        return entries;
+    }
+
+    /** The entry table has the local time where the entry was made, stored as if it were UTC, and that place's offset. */
+    private static @Nullable Date getEntryTime(Map<String, Object> row)
+    {
+        if (row.get("EntryId") == null)
+            return null;
+        AuditLogEntry entry = new AuditLogEntry();
+        entry.setCreateTimestamp((Date) row.get("CreateTimestamp"));
+        entry.setTimezoneOffset(((Number) row.get("TimezoneOffset")).intValue());
+        return Date.from(entry.getOffsetCreateTimestamp().toInstant());
+    }
+
+    /**
+     * @return the entries that lead to an anchor from the last anchor signed before it, or from the start of the audit
+     * log if there is none, oldest first. Entries that were undone in between are left out.
+     */
+    public static @NotNull List<RecordedEntry> getEntriesToSign(@NotNull Anchor anchor, @NotNull List<Anchor> anchors,
+                                                              @NotNull Set<Integer> signedAnchorIds, @NotNull List<RecordedEntry> entries)
+    {
+        Map<String, RecordedEntry> entriesByHash = new HashMap<>();
+        entries.forEach(entry -> entriesByHash.put(entry.entryHash(), entry));
+        Set<String> signedHashes = new HashSet<>();
+        anchors.stream().filter(a -> a.anchorId() < anchor.anchorId() && signedAnchorIds.contains(a.anchorId()))
+                .max(Comparator.comparingInt(Anchor::anchorId))
+                .ifPresent(signed -> getChain(signed, entriesByHash).forEach(entry -> signedHashes.add(entry.entryHash())));
+        return getChain(anchor, entriesByHash).stream().filter(entry -> !signedHashes.contains(entry.entryHash())).toList();
+    }
+
+    /** @return the entries from the start of the audit log to an anchor */
+    private static List<RecordedEntry> getChain(Anchor anchor, Map<String, RecordedEntry> entriesByHash)
+    {
+        LinkedList<RecordedEntry> chain = new LinkedList<>();
+        for (RecordedEntry entry = entriesByHash.get(anchor.headEntryHash()); entry != null; entry = entriesByHash.get(entry.parentEntryHash()))
+            chain.addFirst(entry);
+        return chain;
     }
 
     /** @return every signature on the document's anchors in this folder, oldest first. */
